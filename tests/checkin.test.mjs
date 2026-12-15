@@ -1,0 +1,194 @@
+// 站内扫码签到测试
+//
+// 重点在四条边界：
+//   1. 只有负责人/管理员能取码，未到签到窗口不给码；
+//   2. 票据 60 秒一档、签名防伪造，错签名/过期一律拒；
+//   3. 三条校验：录取名单内、时间窗内、未重复；
+//   4. 签到只写 attendance_events，绝不写 participations（不自动计劳动时）。
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../core/db.mjs';
+import { ensureRules } from '../modules/rules-default.mjs';
+import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable } from '../modules/checkin.mjs';
+
+function setup({ startOffsetMs = -30 * 60_000, endOffsetMs = 3 * 3600_000 } = {}) {
+  const db = openDb(':memory:');
+  ensureRules(db);
+  // 时间按「现在」构造，保证落在签到窗口内
+  const start = new Date(Date.now() + startOffsetMs).toISOString();
+  const end = new Date(Date.now() + endOffsetMs).toISOString();
+
+  // 管理员 + 负责人(owner) + 学生
+  db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(1,'20240001','管理员','党政办','x',?)", start);
+  db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(2,'20240002','老师','数学组','x',?)", start);
+  db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(3,'20240003','同学3','数学 1 班','x',?)", start);
+  db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(4,'20240004','同学4','数学 1 班','x',?)", start);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'admin',?)", start);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(2,'owner',?)", start);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(3,'student',?)", start);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(4,'student',?)", start);
+
+  db.run("INSERT INTO applications(id, owner_id, title, current_stage, version, created_at, updated_at) VALUES(100,2,'活动','published',1,?,?)", start, start);
+  db.run(
+    `INSERT INTO activities(id, application_id, owner_id, title, place, start_at, end_at, status, version)
+     VALUES(200,100,2,'绿化养护','B205',?,?, 'published',1)`, start, end
+  );
+  db.run("INSERT INTO posts(id, activity_id, name, duties, capacity, preset_minutes) VALUES(301,200,'引导','指路',2,120)");
+  // 同学3：worker 已录取；同学4：participant 已录取
+  db.run(
+    `INSERT INTO enrollments(id, activity_id, student_id, kind, eligibility, status, submitted_at, effective_at)
+     VALUES(401,200,3,'worker','ok','admitted',?,?)`, start, start
+  );
+  db.run(
+    `INSERT INTO enrollments(id, activity_id, student_id, kind, eligibility, status, submitted_at, effective_at)
+     VALUES(402,200,4,'participant','ok','admitted',?,?)`, start, start
+  );
+
+  const admin = { id: 1 };
+  const owner = { id: 2, studentNo: '20240002' };
+  const worker = { id: 3, studentNo: '20240003' };
+  const participant = { id: 4, studentNo: '20240004' };
+  return { db, admin, owner, worker, participant };
+}
+
+// ── 取码 ────────────────────────────────────────────────────────────────
+
+test('负责人能取码，学生不能', () => {
+  const { db, owner, worker } = setup();
+  const t = checkinTicket(db, owner, { activityId: 200, origin: 'https://school.example' });
+  assert.equal(t.activityId, 200);
+  assert.match(t.path, /^https:\/\/school\.example\/checkin\/200\/\d+\/[0-9a-f]{16}$/);
+  assert.ok(t.svg.includes('<svg'));
+  assert.throws(() => checkinTicket(db, worker, { activityId: 200 }), /只有该活动的负责人或管理员/);
+});
+
+test('未到签到窗口不给码', () => {
+  const { db, owner } = setup({ startOffsetMs: 2 * 3600_000 }); // 2 小时后才开始
+  assert.throws(() => checkinTicket(db, owner, { activityId: 200 }), /还没到签到时间/);
+});
+
+test('管理员也能给非本人活动取码', () => {
+  const { db, admin } = setup();
+  const t = checkinTicket(db, admin, { activityId: 200 });
+  assert.equal(t.activityId, 200);
+});
+
+// ── 票据校验 ────────────────────────────────────────────────────────────
+
+test('票据签名对得上、在窗口内则通过', () => {
+  const { db, owner } = setup();
+  const t = checkinTicket(db, owner, { activityId: 200 });
+  const r = verifyCheckinTicket(db, { activityId: 200, tick: t.tick, sign: t.sign });
+  assert.equal(r.activityId, 200);
+});
+
+test('签名错一律拒，且不区分是否存在', () => {
+  const { db, owner } = setup();
+  const t = checkinTicket(db, owner, { activityId: 200 });
+  assert.throws(
+    () => verifyCheckinTicket(db, { activityId: 200, tick: t.tick, sign: 'deadbeefdeadbeef' }),
+    /签到码已失效或不是本活动的码/
+  );
+});
+
+test('票据用错活动被拒（签名绑了活动号）', () => {
+  const { db, owner } = setup();
+  const t = checkinTicket(db, owner, { activityId: 200 });
+  // 再建一个活动 201，用 200 的票据去验 201，签名对不上
+  const now = new Date(Date.now()).toISOString();
+  db.run("INSERT INTO applications(id, owner_id, title, current_stage, version, created_at, updated_at) VALUES(101,2,'另一场','published',1,?,?)", now, now);
+  db.run(
+    `INSERT INTO activities(id, application_id, owner_id, title, place, start_at, end_at, status, version)
+     VALUES(201,101,2,'另一场','C101',?,?, 'published',1)`,
+    now, new Date(Date.now() + 3600_000).toISOString()
+  );
+  assert.throws(
+    () => verifyCheckinTicket(db, { activityId: 201, tick: t.tick, sign: t.sign }),
+    /签到码已失效或不是本活动的码/
+  );
+});
+
+// ── 签到 / 签退 ──────────────────────────────────────────────────────────
+
+test('录取的工作人员和参与者都能签到', () => {
+  const { db, worker, participant } = setup();
+  const r1 = doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
+  assert.equal(r1.kind, 'check_in');
+  assert.equal(r1.role, 'worker');
+  const r2 = doCheckin(db, participant, { activityId: 200, kind: 'check_in' });
+  assert.equal(r2.role, 'participant');
+});
+
+test('同一人同类型重复签到被拒', () => {
+  const { db, worker } = setup();
+  doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_in' }), /你已经签过到了/);
+});
+
+test('签到和签退是两条记录，互不冲突', () => {
+  const { db, worker } = setup();
+  doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
+  const r = doCheckin(db, worker, { activityId: 200, kind: 'check_out' });
+  assert.equal(r.kind, 'check_out');
+});
+
+test('不在录取名单不能签到', () => {
+  const { db, owner } = setup();
+  assert.throws(() => doCheckin(db, owner, { activityId: 200, kind: 'check_in' }), /不在这项活动的录取名单/);
+});
+
+test('活动已结束不能再签到，但签退有 30 分钟宽限', () => {
+  const { db, worker } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -10 * 60_000 }); // 10 分钟前结束
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_in' }), /活动已结束/);
+  // 签退仍在 30 分钟宽限内
+  const r = doCheckin(db, worker, { activityId: 200, kind: 'check_out' });
+  assert.equal(r.kind, 'check_out');
+});
+
+test('活动结束超过 30 分钟，签退也被拒', () => {
+  const { db, worker } = setup({ startOffsetMs: -4 * 3600_000, endOffsetMs: -40 * 60_000 }); // 40 分钟前结束
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_out' }), /超过 30 分钟/);
+});
+
+// ── 不自动计劳动时 ──────────────────────────────────────────────────────
+
+test('签到只写 attendance_events，不写 participations', () => {
+  const { db, worker } = setup();
+  doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
+  const evt = db.one("SELECT source, kind, status FROM attendance_events WHERE activity_id = 200");
+  assert.equal(evt.source, 'web');
+  assert.equal(evt.kind, 'check_in');
+  assert.equal(evt.status, 'valid');
+  const parts = db.one('SELECT COUNT(*) AS n FROM participations WHERE activity_id = 200').n;
+  assert.equal(parts, 0);
+});
+
+// ── 学生可签到列表 ──────────────────────────────────────────────────────
+
+test('可签到列表只含在时间窗内、在录取名单里的活动', () => {
+  const { db, worker } = setup();
+  const items = myCheckinable(db, worker);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].activityId, 200);
+  assert.equal(items[0].canCheckIn, true);
+  assert.equal(items[0].canCheckOut, true);
+});
+
+test('签过到后 canCheckIn 变 false，签过退后 canCheckOut 变 false', () => {
+  const { db, worker } = setup();
+  doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
+  let items = myCheckinable(db, worker);
+  assert.equal(items[0].canCheckIn, false);
+  assert.equal(items[0].checkedIn, true);
+  doCheckin(db, worker, { activityId: 200, kind: 'check_out' });
+  items = myCheckinable(db, worker);
+  assert.equal(items[0].canCheckOut, false);
+  assert.equal(items[0].checkedOut, true);
+});
+
+test('窗口外的人看不到活动', () => {
+  const { db, worker } = setup({ startOffsetMs: 3 * 3600_000 }); // 3 小时后才开始
+  const items = myCheckinable(db, worker);
+  assert.equal(items.length, 0);
+});

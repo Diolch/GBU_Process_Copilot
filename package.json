@@ -1,0 +1,20 @@
+{
+  "name": "gbu-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "smoke": "node scripts/smoke-http.mjs",
+    "check:render": "node scripts/check-render.mjs",
+    "backup": "node scripts/backup.mjs"
+  },
+  "dependencies": {
+    "docx": "^9.16.2",
+    "qrcode-generator": "^2.0.4"
+  }
+}

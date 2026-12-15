@@ -1,0 +1,212 @@
+// 默认规则集：写入 rules 表作为初始值
+// 目的：把「可能被学校改口的参数」全部抽出来，改配置不改代码。
+// status 三档：
+//   confirmed      有依据已确认（可引用到具体卡号或对话日期）
+//   product_default 我们定的产品默认，学校可改
+//   unconfirmed    尚未确认，值为空；界面显示「待确认」，绝不拿默认值冒充
+// ensureRules 只在键不存在时插入，不覆盖管理员后来修改的值。
+
+export const DEFAULT_RULES = [
+  {
+    key: 'security.force_password_change',
+    value: false,
+    status: 'product_default',
+    source: '博士 2026-12-14：演示阶段去掉强制改密，正式上线前再考虑是否采用',
+    note: '改 true 后，统一初始密码的账号必须先改密才能使用其它功能；演示时保持 false'
+  },
+  {
+    key: 'password.min_length',
+    value: 8,
+    status: 'product_default',
+    source: '未定校规，按产品默认取 8 位',
+    note: '同时禁止纯数字密码'
+  },
+  {
+    key: 'school.timezone_offset',
+    value: '+08:00',
+    status: 'product_default',
+    source: '博士 2026-12-11：系统面向本校使用，时间按北京时间解释',
+    note: '云端容器多为 UTC。表单填的本地时间必须按此偏移解析，否则整体偏 8 小时'
+  },
+  {
+    key: 'enrollment.close_hours_before_start',
+    value: 2,
+    status: 'product_default',
+    source: '博士 2026-12-14：负责人开始前 24 小时起不能改时间地点，但学生仍可报名 → 报名截止下调到开始前 2 小时',
+    note: '给负责人生成两轮录取名单留出时间；改这一项即可调整截止时点，不改代码'
+  },
+  {
+    key: 'activity.revise_deadline_hours',
+    value: 24,
+    status: 'product_default',
+    source: '博士 2026-12-14：活动开始前 24 小时内不允许负责人修改时间或地点',
+    note: '只约束负责人改时间地点；报名能否继续由 enrollment.close_hours_before_start 决定'
+  },
+  {
+    key: 'activity.cancel_deadline_hours',
+    value: 24,
+    status: 'confirmed',
+    source: '博士 2026-12-11 20:40：最晚提前一天，之后不可取消'
+  },
+  {
+    key: 'activity.schedule_adjust_limit',
+    value: 2,
+    status: 'product_default',
+    source: '博士 2026-12-11 20:40：留场地与时间调整权限，限制次数（具体次数未定，暂取 2）',
+    note: '每次调整必须记录同意的指导老师与同意时刻；用尽后只能取消活动重新申请'
+  },
+  {
+    key: 'activity.guide_teacher_required',
+    value: false,
+    status: 'product_default',
+    source: '博士 2026-12-11 20:40：指导老师为选填项',
+    note: '留空时，活动发布后不能走场地时间调整通道'
+  },
+  {
+    key: 'place.code_pattern',
+    value: null,
+    status: 'unconfirmed',
+    source: '博士 2026-12-11 20:40：场地格式待定，可能是 B205 这类编号，也可能是校外地点',
+    note: '未确认时不校验格式，只校验非空。学校定下后填正则，例如 ^[A-Z]\\\\d{3}$'
+  },
+  {
+    key: 'place.conflict_boundary',
+    value: 'half_open',
+    status: 'product_default',
+    source: '博士 2026-12-11：未定校规，按产品默认取半开区间',
+    note: '前一场结束时刻可作为后一场开始时刻，不算重叠'
+  },
+  {
+    key: 'labor_time.unit_hours',
+    value: 0.5,
+    status: 'product_default',
+    source: '博士 2026-12-11：以 0.5 个小时为单位，不细到分钟',
+    note: '若学校改为其他粒度，只需改这一项；表单步长与校验都从这里读'
+  },
+  {
+    key: 'labor_time.form_input',
+    value: 'hours',
+    status: 'product_default',
+    source: '博士 2026-12-11：不用自己填单位，由系统显示',
+    note: '表单填数字，单位由界面显示'
+  },
+  {
+    key: 'academic_year.start_month',
+    value: 9,
+    status: 'confirmed',
+    source: '18 卡第 0 节第 4 条：学年 9 月 1 日至次年 8 月 31 日'
+  },
+  {
+    key: 'academic_year.start_day',
+    value: 1,
+    status: 'confirmed',
+    source: '18 卡第 0 节第 4 条：学年 9 月 1 日至次年 8 月 31 日'
+  },
+  {
+    key: 'absence.auto_zero',
+    value: true,
+    status: 'confirmed',
+    source: '博士 2026-12-11：无理由缺勤预记 0 并送审'
+  },
+  {
+    key: 'absence.penalty',
+    value: null,
+    status: 'unconfirmed',
+    source: '博士 2026-12-11：目前无惩罚机制，预留入口',
+    note: '预留。启用前需要明确扣减规则与授权，不得自动执行'
+  },
+  {
+    key: 'substitute.inherit',
+    value: true,
+    status: 'confirmed',
+    source: '博士 2026-12-11：替班者按被顶替者的劳动时发，不手填'
+  },
+  {
+    key: 'substitute.scope',
+    value: 'worker',
+    status: 'confirmed',
+    source: '博士 2026-12-11：替班仅适用于工作人员'
+  },
+  {
+    key: 'plan.required.materials',
+    value: false,
+    status: 'unconfirmed',
+    source: '18-A01：正式模板与必填项待学校确认',
+    note: '学校确认必填后改为 true，表单自动收紧'
+  },
+  {
+    key: 'plan.required.safety',
+    value: false,
+    status: 'unconfirmed',
+    source: '18-A01：同上'
+  },
+  {
+    key: 'plan.required.outcomes',
+    value: false,
+    status: 'unconfirmed',
+    source: '18-A01：同上'
+  },
+  {
+    key: 'plan.contact_phone.required',
+    value: true,
+    status: 'product_default',
+    source: '09 卡字段清单：联系电话必填，限制可见范围'
+  },
+  {
+    key: 'export.detail_include_pending',
+    value: false,
+    status: 'confirmed',
+    source: '博士 2026-12-11：已提交未审不计入可导出范围'
+  },
+  {
+    key: 'review.approver_role',
+    value: 'admin',
+    status: 'confirmed',
+    source: '博士 2026-12-11：劳动时批准人固定为管理员'
+  },
+  {
+    key: 'evidence.delete_after_minutes',
+    value: 60,
+    status: 'confirmed',
+    source: '博士 2026-12-14：当且仅当异常申报审核通过后一小时删除该图片',
+    note: '只删图片文件，申报单与文字说明、图片元数据（张数/大小/哈希/删除时间）保留'
+  },
+  {
+    key: 'enrollment.auto_backfill',
+    value: null,
+    status: 'unconfirmed',
+    source: '博士 2026-12-14：录取由系统自己录取，负责人只在冲突时调剂',
+    note: '待定：已录取的人退出后，空出的岗位由系统按候补顺位自动递补，还是走调剂由负责人发起？'
+  }
+];
+
+/** 幂等写入默认规则；已有键不覆盖（管理员改过的值必须保住）。 */
+export function ensureRules(db, nowIso = new Date().toISOString()) {
+  let inserted = 0;
+  db.tx(() => {
+    for (const rule of DEFAULT_RULES) {
+      const exists = db.one('SELECT key FROM rules WHERE key = ?', rule.key);
+      if (exists) continue;
+      db.run(
+        `INSERT INTO rules(key, value, status, source, version, updated_at)
+         VALUES(?,?,?,?,1,?)`,
+        rule.key,
+        JSON.stringify(rule.value),
+        rule.status,
+        rule.source,
+        nowIso
+      );
+      inserted += 1;
+    }
+  });
+  return inserted;
+}
+
+/** 取规则值并附带状态，供界面区分「已确认」与「产品默认」。 */
+export function describeRule(db, key) {
+  const row = db.one('SELECT value, status, source, updated_at FROM rules WHERE key = ?', key);
+  if (!row) return { key, value: null, status: 'missing', source: null };
+  let value = null;
+  try { value = JSON.parse(row.value); } catch { value = row.value; }
+  return { key, value, status: row.status, source: row.source, updatedAt: row.updated_at };
+}

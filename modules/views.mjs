@@ -1,0 +1,862 @@
+// 接口视图装配
+//
+// 放在这一层的原因：路由只负责解析参数与返回，不该知道「剩余名额怎么算」「群入口谁能看」。
+// 这些判断散进路由后，同一条规则会在多个接口里各写一遍，改一次要改好几处。
+
+import { publicView, groupLinkFor } from './publications.mjs';
+import { AppError, ensure, nowIso } from '../core/db.mjs';
+import { validatePlanForm } from './plan-form.mjs';
+import {
+  submitApplication, listMine as listMyApplications, listPendingFor,
+  withdraw as withdrawApplication, resubmit as resubmitApplication,
+  restore as restoreApplication,
+  startRevision, submitRevision, cancelRevision
+} from './applications.mjs';
+import { publishActivity, approvedVersion } from './publications.mjs';
+import { summary as hoursSummary, ledgerOf } from './hours.mjs';
+import { hasRole } from './applications.mjs';
+import {
+  applyWorker, applyParticipant, postStats, activityStats, listMine as listMyEnrollments,
+  enrollmentDeadline, listEnrollments, setEligibility, generatePreview, confirmPreview,
+  inputDigest
+} from './recruitment.mjs';
+import {
+  listForStudent, listForActivity, sendInvitation, revokeInvitation, postStartAt
+} from './invitations.mjs';
+import { attendanceSummary } from './attendance.mjs';
+import {
+  formatSchoolTime, formatSchoolRange, parseSchoolTime, toSchoolInput, DEFAULT_TZ_OFFSET
+} from './school-time.mjs';
+import { splitProcess, processHints } from './text-steps.mjs';
+
+function offsetOf(db) {
+  const v = db.rule('school.timezone_offset');
+  return typeof v === 'string' && v ? v : DEFAULT_TZ_OFFSET;
+}
+
+/** 公开活动列表：只列已发布的，附带两类名额的剩余数。 */
+export function listPublic(db) {
+  const offset = offsetOf(db);
+  const rows = db.all(
+    `SELECT a.id, a.title, a.place, a.place_note, a.start_at, a.end_at,
+            a.participant_capacity, a.status, a.category_code,
+            (SELECT COUNT(*) FROM enrollments e
+              WHERE e.activity_id = a.id AND e.kind = 'participant' AND e.status = 'admitted') AS participant_admitted,
+            (SELECT COALESCE(SUM(p.capacity), 0) FROM posts p WHERE p.activity_id = a.id) AS worker_capacity,
+            (SELECT COUNT(*) FROM enrollments e
+              WHERE e.activity_id = a.id AND e.kind = 'worker' AND e.status = 'admitted') AS worker_admitted
+       FROM activities a
+      WHERE a.status = 'published'
+      ORDER BY a.start_at ASC`
+  );
+  return rows.map((r) => ({
+    activityId: r.id,
+    title: r.title,
+    place: r.place,
+    placeNote: r.place_note,
+    startText: formatSchoolTime(r.start_at, offset),
+    endText: formatSchoolTime(r.end_at, offset),
+    timeText: formatSchoolRange(r.start_at, r.end_at, offset),
+    categoryCode: r.category_code,
+    ...enrollInfo(db, r.start_at, offset),
+    participant: {
+      capacity: r.participant_capacity,
+      admitted: r.participant_admitted,
+      remaining: Math.max(0, (r.participant_capacity ?? 0) - r.participant_admitted)
+    },
+    worker: {
+      capacity: r.worker_capacity,
+      admitted: r.worker_admitted,
+      remaining: Math.max(0, r.worker_capacity - r.worker_admitted)
+    }
+  }));
+}
+
+/**
+ * 报名截止的对外说明。
+ * 截止时点来自规则表 enrollment.close_hours_before_start，不是写死的数字；
+ * 必须显示给学生看——否则「为什么报不了名」只能靠猜。
+ */
+function enrollInfo(db, startAt, offset) {
+  const hours = db.rule('enrollment.close_hours_before_start');
+  const deadline = enrollmentDeadline(db, { start_at: startAt });
+  if (deadline === null) {
+    return {
+      enrollDeadlineText: '不设报名截止（按活动开始时间为准）',
+      enrollDeadlineHours: null,
+      enrollClosed: false
+    };
+  }
+  return {
+    enrollDeadlineText: formatSchoolTime(new Date(deadline).toISOString(), offset),
+    enrollDeadlineHours: Number.isInteger(hours) ? hours : null,
+    enrollClosed: Date.now() >= deadline
+  };
+}
+
+/** 活动详情：公开内容 + 岗位剩余 + 本人报名状态 + 录取后才可见的群入口。 */
+export function publicActivity(db, activityId, user) {
+  const view = publicView(db, activityId);
+  if (!view) return null;
+
+  // 岗位直接从库里取，不再拿公开快照去「按 id 合并」——
+  // 快照里没有 id（公开白名单本来就不该暴露内部编号），合并结果就是一堆没有 postId 的行，
+  // 前端志愿下拉的 value 变成 undefined，工作人员报名必然失败。这是实测出来的。
+  view.posts = db.all(
+    `SELECT id, name, duties, requirements, work_start, work_end, preset_minutes, capacity
+       FROM posts WHERE activity_id = ? ORDER BY id`,
+    activityId
+  ).map((p) => {
+    const s = postStats(db, activityId, p.id);
+    return {
+      postId: p.id,
+      name: p.name,
+      duties: p.duties,
+      requirements: p.requirements ?? null,
+      workStart: p.work_start,
+      workEnd: p.work_end,
+      presetMinutes: Number.isInteger(p.preset_minutes) ? p.preset_minutes : s.presetMinutes,
+      capacity: p.capacity,
+      admitted: s.admitted,
+      reserved: s.reserved,
+      remaining: s.remaining
+    };
+  });
+
+  const stats = activityStats(db, activityId);
+  const result = {
+    ...view,
+    ...enrollInfo(db, view.startAt, offsetOf(db)),
+    timeText: formatSchoolRange(view.startAt, view.endAt, offsetOf(db)),
+    processSteps: splitProcess(view.process),
+    participant: {
+      capacity: stats.participantCapacity,
+      admitted: stats.participantAdmitted,
+      waitlisted: stats.participantWaitlisted,
+      remaining: Math.max(0, stats.participantRemaining)
+    },
+    myEnrollment: null,
+    groupLink: null
+  };
+
+  if (user) {
+    const mine = db.one(
+      'SELECT * FROM enrollments WHERE activity_id = ? AND student_id = ? ORDER BY id DESC LIMIT 1',
+      activityId, user.id
+    );
+    if (mine) {
+      result.myEnrollment = {
+        enrollmentId: mine.id,
+        kind: mine.kind,
+        status: mine.status,
+        queueSeq: mine.queue_seq,
+        admittedPostId: mine.admitted_post_id,
+        firstPostId: mine.first_post_id,
+        secondPostId: mine.second_post_id
+      };
+      // 群入口只发给已录取者，且按身份分别下发
+      if (mine.status === 'admitted') {
+        result.groupLink = groupLinkFor(db, activityId, mine.kind);
+      }
+    }
+  }
+  return result;
+}
+
+/** 报名：kind=worker 需要志愿岗位，kind=participant 不需要。 */
+export function applyToActivity(db, user, activityId, body) {
+  if (body?.kind === 'worker') {
+    return applyWorker(db, user, {
+      activityId,
+      firstPostId: Number(body.firstPostId),
+      secondPostId: body.secondPostId === null || body.secondPostId === undefined || body.secondPostId === ''
+        ? null : Number(body.secondPostId),
+      experience: typeof body.experience === 'string' ? body.experience.trim() || null : null
+    });
+  }
+  if (body?.kind === 'participant') {
+    return applyParticipant(db, user, { activityId });
+  }
+  throw new AppError('BAD_KIND', '请选择报名类型：工作人员或参与者', 400);
+}
+
+/** 我的报名：在招募模块的结果上补群入口与待答邀请提示。 */
+export function myEnrollments(db, user) {
+  const items = listMyEnrollments(db, user);
+  return items.map((it) => ({
+    ...it,
+    groupLink: it.status === 'admitted' ? groupLinkFor(db, it.activityId, it.kind) : null
+  }));
+}
+
+/** 我的待答邀请。 */
+export function myInvitations(db, user) {
+  return listForStudent(db, user);
+}
+
+// ── 学生端：劳动时、申请活动 ────────────────────────────────────────────
+
+/** 我的劳动时：按来源汇总 + 统计明细。学生可看数量与类别（15 卡）。 */
+export function myHours(db, user) {
+  return {
+    summary: hoursSummary(db, user.id),
+    ledger: ledgerOf(db, user.id, 50)
+  };
+}
+
+/** 可被选为一级审核人的人。返回工作联系方式，供申请人事前沟通。 */
+export function listReviewers(db) {
+  return db.all(
+    `SELECT u.id, u.name, u.work_email, u.work_wechat, u.contact_note, u.contact_public
+       FROM users u
+       JOIN user_roles r ON r.user_id = u.id
+      WHERE r.role = 'reviewer' AND u.status = 'active'
+      ORDER BY u.name`
+  ).map((u) => ({
+    id: u.id,
+    name: u.name,
+    title: '一级审核人',
+    ...contactOf(u)
+  }));
+}
+
+/**
+ * 联系方式：本人设了 contact_public=0 就一律不下发，界面显示「未提供」。
+ * 不用私人手机号，只用户自己填的工作邮箱／企业微信。
+ */
+function contactOf(u) {
+  if (!u || u.contact_public === 0) return { email: null, wechat: null, note: null, hidden: true };
+  return {
+    email: u.work_email ?? null,
+    wechat: u.work_wechat ?? null,
+    note: u.contact_note ?? null,
+    hidden: false
+  };
+}
+
+/**
+ * 可选为指导老师的在职人员。
+ * 指导老师不是审核角色，不参与审批，只在活动需要调整场地时间时被征询同意。
+ */
+export function listTeachers(db) {
+  return db.all(
+    `SELECT DISTINCT u.id, u.name, u.work_email, u.work_wechat, u.contact_note, u.contact_public
+       FROM users u
+       JOIN user_roles r ON r.user_id = u.id
+      WHERE r.role IN ('teacher','office','reviewer','admin') AND u.status = 'active'
+      ORDER BY u.name`
+  ).map((u) => ({ id: u.id, name: u.name, ...contactOf(u) }));
+}
+
+/**
+ * 提交活动申请。
+ * 学生提交即成为活动负责人——博士 2026-12-14：「学生只要申请了活动就会变成负责人」。
+ * 这里授予 owner 角色，而不是靠「有没有申请」隐式判断，因为权限判断要有个明确落点。
+ */
+export function submitPlan(db, user, body) {
+  const unitHours = db.rule('labor_time.unit_hours') ?? 0.5;
+  const requiredOverrides = {
+    'plan.required.materials': db.rule('plan.required.materials') === true,
+    'plan.required.safety': db.rule('plan.required.safety') === true,
+    'plan.required.outcomes': db.rule('plan.required.outcomes') === true
+  };
+
+  const { errors, warnings, payload } = validatePlanForm(body?.payload ?? {}, { unitHours, requiredOverrides });
+  if (errors.length > 0) {
+    throw new AppError('PLAN_INVALID', errors.join('；'), 400);
+  }
+
+  const reviewerId = Number(body?.reviewerId);
+  ensure(Number.isInteger(reviewerId) && reviewerId > 0, '请选择一级审核人');
+
+  const result = submitApplication(db, user, {
+    title: payload.title,
+    categoryCode: body?.categoryCode ?? null,
+    payload,
+    reviewerId,
+    requestKey: body?.requestKey ?? null
+  });
+
+  // 申请即成为负责人。用 NOT EXISTS 保证重复提交不会写出两行角色。
+  db.run(
+    `INSERT INTO user_roles(user_id, role, granted_at)
+     SELECT ?, 'owner', ?
+      WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = 'owner')`,
+    user.id, nowIso(), user.id
+  );
+
+  // 草稿留着只会让人下次进来看到已提交的旧内容，提交成功即清
+  dropDraftAfterSubmit(db, user);
+
+  return { ...result, warnings };
+}
+
+/** 我的活动申请（申请人视角）。 */
+export function myApplicationList(db, user) {
+  return listMyApplications(db, user);
+}
+
+/** 待我审核。 */
+export function pendingReviewList(db, user) {
+  return listPendingFor(db, user);
+}
+
+/** 当前用户是否具备任一审核身份，供前端决定是否显示审核入口。 */
+export function canReview(db, user) {
+  return hasRole(db, user.id, 'reviewer') || hasRole(db, user.id, 'office');
+}
+
+// ── 申请详情（申请人查看／补正、审核员审阅、管理员查阅共用） ───────────
+// 一条申请的所有视角都从这里出，避免「审核员看到的是最新版、申请人看到的是
+// 被打回那版」这种两份数据对不上的问题。
+
+const STAGE_LABEL = {
+  first: '一级审核中',
+  office: '学工审核中',
+  approved: '全部通过，待发布',
+  published: '已发布',
+  revising: '修改中',
+  returned_first: '一级打回，待补正',
+  returned_office: '学工打回，待补正',
+  terminated: '已终止',
+  withdrawn: '已撤销'
+};
+
+export function applicationDetail(db, user, applicationId) {
+  const app = db.one('SELECT * FROM applications WHERE id = ?', applicationId);
+  if (!app) throw new AppError('APPLICATION_NOT_FOUND', '申请不存在', 404);
+
+  const isOwner = app.owner_id === user.id;
+  const isAssigned = !!db.one(
+    'SELECT 1 FROM review_steps WHERE application_id = ? AND reviewer_id = ?', applicationId, user.id
+  );
+  const isStaff = hasRole(db, user.id, 'office') || hasRole(db, user.id, 'admin');
+  ensure(isOwner || isAssigned || isStaff, '无权查看该申请', 403, 'FORBIDDEN');
+
+  const pending = db.one(
+    "SELECT * FROM review_steps WHERE application_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
+    applicationId
+  );
+
+  // 审核员看到的必须是「待他处理的那一版」。若在看最新版，申请人刚提交的修改稿
+  // 会顶掉正在被审的内容，两边各说各话。
+  let verRow = null;
+  if (!isOwner && pending) {
+    verRow = db.one('SELECT * FROM application_versions WHERE id = ?', pending.version_id);
+  }
+  const latest = db.one(
+    'SELECT * FROM application_versions WHERE application_id = ? ORDER BY version DESC LIMIT 1',
+    applicationId
+  );
+  const shown = verRow ?? latest;
+  const payload = shown ? JSON.parse(shown.payload) : null;
+
+  // 一级审核人联系方式：只给申请人，且只给「分配给他的那一位」
+  const firstStep = db.one(
+    "SELECT reviewer_id FROM review_steps WHERE application_id = ? AND stage = 'first' ORDER BY id DESC LIMIT 1",
+    applicationId
+  );
+  const reviewerRow = firstStep?.reviewer_id
+    ? db.one('SELECT id, name, work_email, work_wechat, contact_note, contact_public FROM users WHERE id = ?',
+      firstStep.reviewer_id)
+    : null;
+
+  const owner = db.one('SELECT id, name, class_name, student_no FROM users WHERE id = ?', app.owner_id);
+  const act = db.one('SELECT id, status, start_at, end_at, place FROM activities WHERE application_id = ?', applicationId);
+
+  const steps = db.all(
+    `SELECT s.id, s.stage, s.status, s.decided_at, s.reviewer_id, u.name AS reviewer_name
+       FROM review_steps s LEFT JOIN users u ON u.id = s.reviewer_id
+      WHERE s.application_id = ? ORDER BY s.id`,
+    applicationId
+  );
+  const actions = db.all(
+    `SELECT a.step_id, a.action, a.reason, a.at, u.name AS actor_name
+       FROM review_actions a JOIN users u ON u.id = a.actor_id
+      WHERE a.step_id IN (SELECT id FROM review_steps WHERE application_id = ?)
+      ORDER BY a.id`,
+    applicationId
+  );
+
+  const canAct = !!pending && (
+    (pending.stage === 'first' && pending.reviewer_id === user.id)
+    || (pending.stage === 'office' && hasRole(db, user.id, 'office'))
+  );
+
+  return {
+    applicationId: app.id,
+    title: app.title,
+    stage: app.current_stage,
+    stageLabel: STAGE_LABEL[app.current_stage] ?? app.current_stage,
+    version: app.version,                    // 乐观锁用的行版本
+    planVersion: shown?.version ?? null,     // 方案版本号
+    planSubmittedAt: shown?.submitted_at ?? null,
+    updatedAt: app.updated_at,
+    isOwner,
+    canAct,
+    pendingStage: pending?.stage ?? null,
+    canWithdraw: isOwner && ['first', 'office', 'returned_first', 'returned_office'].includes(app.current_stage),
+    canResubmit: isOwner && ['returned_first', 'returned_office'].includes(app.current_stage),
+    canRevision: isOwner && ['approved', 'published'].includes(app.current_stage),
+    canRestore: isOwner && app.current_stage === 'withdrawn' && !!app.previous_stage,
+    previousStageLabel: app.previous_stage ? (STAGE_LABEL[app.previous_stage] ?? app.previous_stage) : null,
+    payload,
+    processSteps: splitProcess(payload?.process),
+    // 关键词核对结果：只作参考，界面必须标明可能误判，不能当成结论
+    processHints: payload ? processHints(payload.process) : [],
+    applicant: {
+      id: owner?.id ?? null,
+      name: owner?.name ?? null,
+      className: owner?.class_name ?? null,
+      studentNo: owner?.student_no ?? null,
+      // 联系电话只给审核方，不给其他学生
+      phone: (isOwner || canAct || isStaff) ? (payload?.contact_phone ?? null) : null
+    },
+    reviewer: reviewerRow ? { id: reviewerRow.id, name: reviewerRow.name, ...contactOf(reviewerRow) } : null,
+    activity: act ? {
+      activityId: act.id,
+      status: act.status,
+      timeText: formatSchoolRange(act.start_at, act.end_at, offsetOf(db)),
+      ...enrollInfo(db, act.start_at, offsetOf(db)),
+      reviseDeadlineText: reviseDeadlineText(db, act.start_at)
+    } : null,
+    plannedEnrollDeadlineText: payload?.start_at ? enrollInfo(db, payload.start_at, offsetOf(db)).enrollDeadlineText : null,
+    plannedReviseDeadlineText: payload?.start_at ? reviseDeadlineText(db, payload.start_at) : null,
+    history: steps.map((s) => ({
+      stepId: s.id,
+      stage: s.stage,
+      status: s.status,
+      decidedAt: s.decided_at,
+      reviewerName: s.reviewer_name,
+      actions: actions.filter((a) => a.step_id === s.id)
+        .map((a) => ({ action: a.action, reason: a.reason, at: a.at, actorName: a.actor_name }))
+    }))
+  };
+}
+
+// ── 撤销与补正 ──────────────────────────────────────────────────────────
+
+export function withdrawPlan(db, user, { applicationId, expectedVersion, reason }) {
+  return withdrawApplication(db, user, { applicationId, expectedVersion, reason: reason ?? null });
+}
+
+/** 恢复撤回的申请：回到撤回时的状态。终止不可恢复。 */
+export function restorePlan(db, user, { applicationId, expectedVersion }) {
+  return restoreApplication(db, user, { applicationId, expectedVersion });
+}
+
+/**
+ * 补正重提：把被打回的申请改完再交。
+ * 走的是 applications.resubmit（回到被打回那一关），不新建申请——
+ * 新建会让审核员丢失上下文，也让人分不清哪份是最终版。
+ */
+export function resubmitPlan(db, user, { applicationId, expectedVersion, body }) {
+  const unitHours = db.rule('labor_time.unit_hours') ?? 0.5;
+  const requiredOverrides = {
+    'plan.required.materials': db.rule('plan.required.materials') === true,
+    'plan.required.safety': db.rule('plan.required.safety') === true,
+    'plan.required.outcomes': db.rule('plan.required.outcomes') === true
+  };
+  const { errors, warnings, payload } = validatePlanForm(body?.payload ?? {}, { unitHours, requiredOverrides });
+  if (errors.length > 0) throw new AppError('PLAN_INVALID', errors.join('；'), 400);
+
+  const r = resubmitApplication(db, user, { applicationId, payload, expectedVersion });
+  return { ...r, warnings };
+}
+
+/** 改期截止：活动开始前 N 小时（规则 activity.revise_deadline_hours）。 */
+function reviseDeadlineText(db, startAt) {
+  const hours = Number(db.rule('activity.revise_deadline_hours') ?? 24);
+  const ms = parseSchoolTime(startAt, offsetOf(db));
+  if (Number.isNaN(ms)) return '—';
+  return formatSchoolTime(new Date(ms - hours * 3600_000).toISOString(), offsetOf(db));
+}
+
+// ── 草稿（保存服务） ────────────────────────────────────────────────────
+
+/** 存草稿：不校验完整性，允许半截。只有「提交」那一步才做全量校验。 */
+export function saveDraft(db, user, { applicationId = null, payload }) {
+  ensure(payload && typeof payload === 'object', '草稿内容为空', 400, 'EMPTY_DRAFT');
+  const json = JSON.stringify(payload);
+  ensure(json.length <= 200_000, '草稿过大，请精简内容', 413, 'DRAFT_TOO_LARGE');
+
+  const appId = applicationId === null || applicationId === undefined ? null : Number(applicationId);
+  if (appId !== null) {
+    const app = db.one('SELECT owner_id FROM applications WHERE id = ?', appId);
+    ensure(app, '申请不存在', 404, 'APPLICATION_NOT_FOUND');
+    ensure(app.owner_id === user.id, '只能给自己名下的申请存草稿', 403, 'NOT_OWNER');
+  }
+
+  const at = nowIso();
+  return db.tx(() => {
+    const row = appId === null
+      ? db.one('SELECT id FROM plan_drafts WHERE user_id = ? AND application_id IS NULL', user.id)
+      : db.one('SELECT id FROM plan_drafts WHERE user_id = ? AND application_id = ?', user.id, appId);
+
+    if (row) {
+      db.run('UPDATE plan_drafts SET payload = ?, updated_at = ? WHERE id = ?', json, at, row.id);
+    } else {
+      db.run(
+        'INSERT INTO plan_drafts(user_id, application_id, payload, created_at, updated_at) VALUES(?,?,?,?,?)',
+        user.id, appId, json, at, at
+      );
+    }
+    return { saved: true, savedAt: at, applicationId: appId };
+  });
+}
+
+export function loadDraft(db, user, { applicationId = null } = {}) {
+  const appId = applicationId === null || applicationId === undefined ? null : Number(applicationId);
+  const row = appId === null
+    ? db.one('SELECT * FROM plan_drafts WHERE user_id = ? AND application_id IS NULL', user.id)
+    : db.one('SELECT * FROM plan_drafts WHERE user_id = ? AND application_id = ?', user.id, appId);
+  if (!row) return { draft: null };
+  let payload = null;
+  try { payload = JSON.parse(row.payload); } catch { payload = null; }
+  return { draft: { payload, updatedAt: row.updated_at, applicationId: appId } };
+}
+
+export function clearDraft(db, user, { applicationId = null } = {}) {
+  const appId = applicationId === null || applicationId === undefined ? null : Number(applicationId);
+  const r = appId === null
+    ? db.run('DELETE FROM plan_drafts WHERE user_id = ? AND application_id IS NULL', user.id)
+    : db.run('DELETE FROM plan_drafts WHERE user_id = ? AND application_id = ?', user.id, appId);
+  return { cleared: r.changes > 0 };
+}
+
+/** 申请提交成功后清掉对应草稿，避免下次进来又看到旧内容。 */
+export function dropDraftAfterSubmit(db, user) {
+  return db.run('DELETE FROM plan_drafts WHERE user_id = ? AND application_id IS NULL', user.id);
+}
+
+/** 管理台概览。只有管理员能拿到；学生没有这个视角——这两类人看到的东西不同。 */
+export function adminOverview(db, user) {
+  ensure(hasRole(db, user.id, 'admin'), '只有管理员可以查看管理台', 403, 'NOT_ADMIN');
+  return {
+    activeUsers: db.one("SELECT COUNT(*) AS n FROM users WHERE status = 'active'").n,
+    students: db.one("SELECT COUNT(DISTINCT user_id) AS n FROM user_roles WHERE role = 'student'").n,
+    reviewers: db.one("SELECT COUNT(DISTINCT user_id) AS n FROM user_roles WHERE role IN ('reviewer','office')").n,
+    activitiesTotal: db.one('SELECT COUNT(*) AS n FROM activities').n,
+    activitiesPublished: db.one("SELECT COUNT(*) AS n FROM activities WHERE status = 'published'").n,
+    pendingReviews: db.one("SELECT COUNT(*) AS n FROM review_steps WHERE status = 'pending'").n,
+    ledgerRecords: db.one('SELECT COUNT(*) AS n FROM ledger').n,
+    pendingReports: db.one("SELECT COUNT(*) AS n FROM abnormal_reports WHERE status IN ('pending','reviewing')").n,
+    // 尚无界面的模块，如实列出，不用空白页假装已完成
+    notBuiltYet: []
+  };
+}
+
+// ── 发布与修改（负责人端） ─────────────────────────────────────────────
+// 规则（博士 2026-12-14）：
+//   1. 两级审核都通过之前不准发布 —— publishActivity 自己会再校验一次；
+//   2. 发布之后岗位锁定，只允许改时间与地点；
+//   3. 时间地点改动要重新走两级审核，通过后重新发布才生效。
+
+export function publishPlan(db, user, { applicationId }) {
+  return publishActivity(db, user, { applicationId });
+}
+
+export function startRevisionPlan(db, user, { applicationId, expectedVersion }) {
+  return startRevision(db, user, { applicationId, expectedVersion });
+}
+
+export function cancelRevisionPlan(db, user, { applicationId, expectedVersion }) {
+  return cancelRevision(db, user, { applicationId, expectedVersion });
+}
+
+const REVISION_EDITABLE = ['start_at', 'end_at', 'place', 'place_note'];
+
+/**
+ * 提交修改稿。
+ * 已发布／暂停展示时，只接受时间与地点四项改动——其余字段一律沿用当前版本，
+ * 由服务端拼装，而不是「相信前端没改」。
+ * 未发布（仅审核通过）时允许整体改：内容还没对外，重走一次审核代价公平。
+ */
+export function submitRevisionPlan(db, user, { applicationId, expectedVersion, body }) {
+  const cur = approvedVersion(db, applicationId);
+  ensure(cur, '没有找到当前生效的方案版本', 409, 'NO_APPROVED_VERSION');
+
+  const act = db.one('SELECT id, status FROM activities WHERE application_id = ?', applicationId);
+  const locked = !!act && act.status !== 'cancelled';
+
+  const incoming = body?.payload ?? {};
+
+  // 开始前 N 小时（默认 24）内不允许改时间或地点——临近开场再改，学生来不及调整。
+  // 这条只约束负责人改时间地点，与报名互不影响（报名是否仍开放由报名截止规则决定）。
+  if (locked) {
+    const startMs = parseSchoolTime(cur.payload.start_at, offsetOf(db));
+    const hours = Number(db.rule('activity.revise_deadline_hours') ?? 24);
+    if (!Number.isNaN(startMs) && hours > 0) {
+      ensure(Date.now() <= startMs - hours * 3600_000,
+        `活动开始前 ${hours} 小时内不能修改时间或地点。如需调整请联系管理员。`, 409, 'REVISE_DEADLINE');
+    }
+  }
+
+  let payload;
+  if (locked) {
+    const changed = Object.keys(incoming).filter((k) => !REVISION_EDITABLE.includes(k)
+      && JSON.stringify(incoming[k] ?? null) !== JSON.stringify(cur.payload[k] ?? null));
+    ensure(changed.length === 0,
+      '活动已发布，只能修改开始时间、结束时间、场地与场地说明；岗位与其他内容不可改。',
+      409, 'POSTS_LOCKED_AFTER_PUBLISH');
+    payload = { ...cur.payload };
+    for (const k of REVISION_EDITABLE) {
+      if (Object.prototype.hasOwnProperty.call(incoming, k)) payload[k] = incoming[k];
+    }
+  } else {
+    payload = incoming;
+  }
+
+  const unitHours = db.rule('labor_time.unit_hours') ?? 0.5;
+  const requiredOverrides = {
+    'plan.required.materials': db.rule('plan.required.materials') === true,
+    'plan.required.safety': db.rule('plan.required.safety') === true,
+    'plan.required.outcomes': db.rule('plan.required.outcomes') === true
+  };
+  const { errors, warnings, payload: clean } = validatePlanForm(payload, { unitHours, requiredOverrides });
+  if (errors.length > 0) throw new AppError('PLAN_INVALID', errors.join('；'), 400);
+
+  const r = submitRevision(db, user, { applicationId, payload: clean, expectedVersion });
+  return { ...r, warnings };
+}
+
+// ── 联系方式的自我维护 ────────────────────────────────────────────────
+// 审核员要能自己改工作邮箱、企业微信与沟通时间：这些是给人联系方式，
+// 只有本人知道哪个是当前在用的。写死在种子或由管理员代填都会过期。
+
+export function updateMyContact(db, user, input) {
+  const email = String(input?.email ?? '').trim();
+  const wechat = String(input?.wechat ?? '').trim();
+  const note = String(input?.note ?? '').trim();
+
+  ensure(!email || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), '邮箱格式不正确', 400, 'BAD_EMAIL');
+  ensure(email.length <= 120, '邮箱过长', 400, 'BAD_EMAIL');
+  ensure(wechat.length <= 60, '企业微信号过长', 400, 'BAD_WECHAT');
+  ensure(note.length <= 120, '沟通时间说明过长（120 字以内）', 400, 'BAD_NOTE');
+
+  db.run(
+    `UPDATE users SET work_email = ?, work_wechat = ?, contact_note = ?, contact_public = ?
+      WHERE id = ?`,
+    email || null, wechat || null, note || null, input?.public === false ? 0 : 1, user.id
+  );
+  db.audit({
+    actorId: user.id, action: 'user.update_contact', targetType: 'user', targetId: user.id,
+    detail: { public: input?.public !== false }
+  });
+  const row = db.one('SELECT work_email, work_wechat, contact_note, contact_public FROM users WHERE id = ?', user.id);
+  return { contact: { ...contactOf({ ...row, contact_public: row.contact_public }) }, saved: true };
+}
+
+// ── 负责人端：我负责的活动、名单、两轮分配预览与公布 ──────────────────
+
+function isManagerOf(db, act, user) {
+  return act.owner_id === user.id || hasRole(db, user.id, 'admin');
+}
+
+/** 我负责的活动。管理员看到全部（便于顶替缺席负责人）。 */
+export function myManagedActivities(db, user) {
+  ensure(hasRole(db, user.id, 'owner') || hasRole(db, user.id, 'admin'),
+    '只有活动负责人可以查看「我的负责」', 403, 'NOT_OWNER');
+  const offset = offsetOf(db);
+  const rows = hasRole(db, user.id, 'admin')
+    ? db.all("SELECT * FROM activities WHERE status != 'cancelled' ORDER BY start_at DESC")
+    : db.all('SELECT * FROM activities WHERE owner_id = ? AND status != ? ORDER BY start_at DESC',
+      user.id, 'cancelled');
+
+  return rows.map((a) => {
+    const counts = db.one(
+      `SELECT
+         (SELECT COUNT(*) FROM enrollments WHERE activity_id = ? AND kind = 'worker' AND status = 'pending') AS worker_pending,
+         (SELECT COUNT(*) FROM enrollments WHERE activity_id = ? AND kind = 'worker' AND status = 'admitted') AS worker_admitted,
+         (SELECT COUNT(*) FROM enrollments WHERE activity_id = ? AND kind = 'participant' AND status = 'admitted') AS participant_admitted`,
+      a.id, a.id, a.id
+    );
+    const pv = db.one(
+      "SELECT id, status, created_at FROM allocation_previews WHERE activity_id = ? AND kind = 'regular' ORDER BY id DESC LIMIT 1",
+      a.id
+    );
+    return {
+      activityId: a.id,
+      title: a.title,
+      status: a.status,
+      timeText: formatSchoolRange(a.start_at, a.end_at, offset),
+      place: a.place,
+      ...enrollInfo(db, a.start_at, offset),
+      workerPending: counts?.worker_pending ?? 0,
+      workerAdmitted: counts?.worker_admitted ?? 0,
+      participantAdmitted: counts?.participant_admitted ?? 0,
+      preview: pv ? { previewId: pv.id, status: pv.status, generatedAt: pv.created_at } : null
+    };
+  });
+}
+
+/** 某个活动的名单：工作人员与参与者分开，附岗位与当前预览。 */
+export function activityEnrollments(db, user, activityId) {
+  const act = db.one('SELECT * FROM activities WHERE id = ?', activityId);
+  if (!act) throw new AppError('ACTIVITY_NOT_FOUND', '活动不存在', 404);
+  ensure(isManagerOf(db, act, user), '只能查看本人负责活动的报名', 403, 'NOT_OWNER');
+
+  const data = listEnrollments(db, user, activityId);
+  const offset = offsetOf(db);
+  const posts = db.all(
+    `SELECT id, name, duties, requirements, capacity, preset_minutes, work_start, work_end
+       FROM posts WHERE activity_id = ? ORDER BY id`,
+    activityId
+  ).map((p) => {
+    // 调剂答复期限的上限就是该岗位工作开始的时刻（由模块判定，前端只负责展示）
+    const startMs = postStartAt(db, act, p);
+    const now = Date.now();
+    const soft = Math.min(now + 24 * 3600_000, startMs - 2 * 3600_000);
+    const suggested = soft > now ? soft : Math.min(now + 30 * 60_000, startMs);
+    return {
+      ...p,
+      workStart: p.work_start,
+      workEnd: p.work_end,
+      ...postStats(db, activityId, p.id),
+      workStartText: formatSchoolTime(new Date(startMs).toISOString(), offset),
+      deadlineMaxInput: toSchoolInput(new Date(startMs).toISOString(), offset),
+      suggestedDeadlineInput: toSchoolInput(new Date(suggested).toISOString(), offset),
+      postStarted: startMs <= now
+    };
+  });
+
+  const pv = latestPreviewRow(db, activityId);
+  const digest = inputDigest(db, activityId);
+
+  // 已收到的签到事实：负责人要靠它判断「表导进去了没有」
+  const marks = attendanceSummary(db, activityId);
+  let markCount = 0;
+  for (const m of marks.values()) markCount += m.count;
+
+  return {
+    activityId,
+    title: act.title,
+    status: act.status,
+    ownerId: act.owner_id,
+    startAt: act.start_at,
+    endAt: act.end_at,
+    timeText: formatSchoolRange(act.start_at, act.end_at, offsetOf(db)),
+    place: act.place,
+    ...enrollInfo(db, act.start_at, offsetOf(db)),
+    posts,
+    invitations: listForActivity(db, user, activityId),
+    attendance: { events: markCount, people: marks.size },
+    stats: data.stats,
+    workers: data.workers.map(shapeEnrollment),
+    participants: data.participants.map(shapeEnrollment),
+    preview: pv ? {
+      previewId: pv.id,
+      status: pv.status,
+      generatedAt: pv.created_at,
+      stale: pv.status === 'active' && pv.input_digest !== digest,
+      snapshot: JSON.parse(pv.snapshot)
+    } : null
+  };
+}
+
+function shapeEnrollment(r) {
+  return {
+    enrollmentId: r.id,
+    studentId: r.student_id,
+    name: r.name,
+    studentNo: r.student_no,
+    className: r.class_name,
+    kind: r.kind,
+    status: r.status,
+    eligibility: r.eligibility,
+    eligibilityNote: r.eligibility_note,
+    firstPostId: r.first_post_id,
+    secondPostId: r.second_post_id,
+    admittedPostId: r.admitted_post_id,
+    admitRound: r.admit_round,
+    queueSeq: r.queue_seq,
+    experience: r.experience ?? null,
+    version: r.version,
+    effectiveAt: r.effective_at
+  };
+}
+
+function latestPreviewRow(db, activityId) {
+  return db.one(
+    "SELECT * FROM allocation_previews WHERE activity_id = ? AND kind = 'regular' ORDER BY id DESC LIMIT 1",
+    activityId
+  );
+}
+
+/** 核对一位工作人员的资格。不符合必须写原因。 */
+export function setEligibilityFor(db, user, input) {
+  return setEligibility(db, user, input);
+}
+
+/** 生成两轮分配预览（落库，不改变任何人的录取状态）。 */
+export function createPreview(db, user, { activityId }) {
+  return generatePreview(db, user, { activityId });
+}
+
+/** 公布名单：整批一次提交，容量与互斥再校验一次。 */
+export function confirmPreviewFor(db, user, { activityId, previewId }) {
+  return confirmPreview(db, user, { activityId, previewId });
+}
+
+/** 负责人对候补工作人员提出岗位调剂。活动归属与可发对象都由模块判定。 */
+export function sendInvitationFor(db, user, { activityId, enrollmentId, postId, deadline, note }) {
+  // 路径里的活动与报名记录必须对得上：否则同一个人可能在 A 活动页面被发到 B 活动的岗位
+  const e = db.one('SELECT activity_id FROM enrollments WHERE id = ?', enrollmentId);
+  if (!e) throw new AppError('ENROLLMENT_NOT_FOUND', '报名记录不存在', 404);
+  ensure(e.activity_id === activityId, '报名记录不属于该活动', 400, 'ENROLLMENT_NOT_IN_ACTIVITY');
+  return sendInvitation(db, user, { enrollmentId, postId, deadline, note });
+}
+
+/** 撤销待答复的调剂。撤销必须写原因，学生会看到。 */
+export function revokeInvitationFor(db, user, { invitationId, reason }) {
+  return revokeInvitation(db, user, { invitationId, reason });
+}
+
+/** 负责人查看本活动的调剂记录（含已失效与失效原因）。 */
+export function activityInvitations(db, user, activityId) {
+  return listForActivity(db, user, activityId);
+}
+
+// ── 异常申报的草稿 ─────────────────────────────────────────────────────
+// 只存文字与选择，不存图片：浏览器不允许脚本读回已选的文件，
+// 说「自动保存了图片」是假的，所以界面上直接说明「图片提交时再选」。
+
+export function saveReportDraft(db, user, { activityId, payload }) {
+  ensure(activityId, '缺少活动编号', 400, 'ACTIVITY_REQUIRED');
+  const act = db.one('SELECT owner_id FROM activities WHERE id = ?', activityId);
+  if (!act) throw new AppError('ACTIVITY_NOT_FOUND', '活动不存在', 404);
+  ensure(act.owner_id === user.id, '只有活动负责人可以保存申报草稿', 403, 'NOT_OWNER');
+  ensure(payload && typeof payload === 'object', '草稿内容格式不对', 400, 'BAD_PAYLOAD');
+
+  db.run(
+    `INSERT INTO report_drafts(user_id, activity_id, payload, updated_at) VALUES(?,?,?,?)
+     ON CONFLICT(user_id, activity_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+    user.id, activityId, JSON.stringify(payload), nowIso()
+  );
+  return { savedAt: nowIso() };
+}
+
+export function loadReportDraft(db, user, { activityId }) {
+  const row = db.one('SELECT payload, updated_at FROM report_drafts WHERE user_id = ? AND activity_id = ?',
+    user.id, activityId);
+  if (!row) return { draft: null };
+  let payload = null;
+  try { payload = JSON.parse(row.payload); } catch { payload = null; }
+  return { draft: { payload, updatedAt: row.updated_at } };
+}
+
+export function clearReportDraft(db, user, { activityId }) {
+  db.run('DELETE FROM report_drafts WHERE user_id = ? AND activity_id = ?', user.id, activityId);
+  return { cleared: true };
+}
+
+/** 按学号找人：替班的人常常不在本活动的报名名单里，只能按学号查。 */
+export function lookupStudent(db, user, { studentNo }) {
+  ensure(hasRole(db, user.id, 'owner') || hasRole(db, user.id, 'admin'),
+    '只有负责人或管理员可以按学号查人', 403, 'NOT_ALLOWED');
+  const no = String(studentNo ?? '').trim();
+  ensure(/^\d{8}$/.test(no), '学号是八位数字', 400, 'BAD_STUDENT_NO');
+  const u = db.one('SELECT id, name, student_no, class_name FROM users WHERE student_no = ?', no);
+  if (!u) throw new AppError('STUDENT_NOT_FOUND', `没有学号为 ${no} 的学生`, 404);
+  return { studentId: u.id, name: u.name, studentNo: u.student_no, className: u.class_name };
+}

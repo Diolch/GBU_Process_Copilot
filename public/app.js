@@ -1,0 +1,2933 @@
+// 前端：无框架、无构建、无外部依赖
+// 所有用户内容一律经 esc() 转义后再插入 DOM。
+//
+// 角色分层是这个文件的重点：管理员、审核员、学生看到的是三套不同导航与首页。
+// 路由拦截放在 render() 里，而不是只靠导航少显示几个链接——
+// 只要 URL 里还留着上一个会话的地址，光藏链接是挡不住的（这一条已经踩过一次）。
+
+const app = document.getElementById('app');
+const state = { user: null, loading: true, unread: 0 };
+
+/** 只刷新未读数，不动页面。发一条消息不该让整页重绘。 */
+async function refreshUnread() {
+  if (!state.user) { state.unread = 0; return; }
+  try {
+    const r = await api('/api/me');
+    state.unread = Number(r.unread) || 0;
+  } catch { /* 取不到就保持原值，不因为红点把页面弄崩 */ }
+}
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => (
+  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+));
+
+// 与服务端同一口径：劳动时内部按整数分钟存，非整数分钟一律显示「—」，
+// 避免前端四舍五入出一个后端并不存在的值（两边显示不同就是「劳动时自己变」）。
+const hoursText = (minutes) => {
+  if (!Number.isInteger(minutes)) return '—';
+  const h = minutes / 60;
+  return `${Number.isInteger(h) ? h : Number(h.toFixed(2))} 小时`;
+};
+
+/** 当前时刻的 datetime-local 值，用于限制「不能选过去的时间」。 */
+function nowLocal() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const shortTime = (iso) => (iso ? String(iso).slice(0, 16).replace('T', ' ') : '—');
+
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+/**
+ * 表单里的本地时间串（2026-12-22T14:00）→ 带星期的显示串。
+ * 用 Date.UTC 只取星期，不受浏览器所在时区影响——否则出国打开会差一天。
+ */
+function fmtLocal(v) {
+  if (!v) return '—';
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(String(v));
+  if (!m) return String(v);
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return `${m[1]}-${m[2]}-${m[3]} ${WEEKDAYS[d.getUTCDay()]} ${m[4]}:${m[5]}`;
+}
+
+const KIND_TEXT = { worker: '工作人员', participant: '参与者' };
+const STATUS_TEXT = {
+  pending: '待处理', admitted: '已录取', waitlisted: '候补中',
+  withdrawn: '已退出', rejected: '未录取', voided: '活动取消已作废'
+};
+const STAGE_TEXT = {
+  first: '一级审核中', office: '学工审核中', approved: '全部通过，待发布', published: '已发布',
+  revising: '修改中', returned_first: '一级打回，待补正', returned_office: '学工打回，待补正',
+  terminated: '已终止', withdrawn: '已撤销'
+};
+const STAGE_NEXT = {
+  first: '等待一级审核人处理。方案有问题会打回，并附原因。',
+  office: '一级已通过，等待学工审核。',
+  approved: '两级审核已通过，内容已锁定。确认无误即可发布；发布后学生端立刻可见并可报名。',
+  published: '已发布，学生可在活动列表看到。',
+  revising: '修改中，改完后提交修改稿，需重新走两级审核。',
+  returned_first: '被打回，需要按原因补正后重新提交。重提仍由原审核人处理。',
+  returned_office: '被学工打回，需要按原因补正后重新提交。',
+  terminated: '本次申请已终止，不可再审核或发布。需要重新办请再提交一份。',
+  withdrawn: '你已撤销本次申请。'
+};
+
+async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    credentials: 'same-origin'
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* 空响应 */ }
+  if (!res.ok) {
+    const err = new Error(data.message || `请求失败（${res.status}）`);
+    err.code = data.code;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+const isAdmin = (u) => u.roles.includes('admin');
+const canReviewUser = (u) => u.roles.includes('reviewer') || u.roles.includes('office');
+const isStudent = (u) => u.roles.includes('student');
+
+function navItems(u) {
+  const items = [];
+  if (isAdmin(u)) {
+    items.push(['#/admin', '管理台', 'admin']);
+    items.push(['#/activities', '活动浏览', 'activities']);
+  } else if (canReviewUser(u)) {
+    items.push(['#/reviews', '待我审核', 'reviews']);
+    items.push(['#/activities', '活动浏览', 'activities']);
+  } else {
+    items.push(['#/activities', '活动', 'activities']);
+    items.push(['#/checkin', '现场签到', 'checkin']);
+    items.push(['#/my/enrollments', '我的报名', 'enrollments']);
+    items.push(['#/my/invitations', '我的岗位调剂', 'invitations']);
+    items.push(['#/my/reports', '相关申报', 'reports']);
+    items.push(['#/my/hours', '我的劳动时', 'hours']);
+    items.push(['#/my/applications', '我的申请', 'applications']);
+  }
+  // 负责人才有这一栏：他名下已发布的活动，名单与分配都在这里
+  if (u.roles.includes('owner') || isAdmin(u)) items.push(['#/manage', '我的负责', 'manage']);
+  items.push(['#/my/messages', '消息', 'messages']);
+  items.push(['#/password', '账号', 'password']);
+  return items;
+}
+
+function homeHash(u) {
+  if (isAdmin(u)) return '/admin';
+  if (canReviewUser(u)) return '/reviews';
+  return '/activities';
+}
+
+/** 当前身份能不能进这条路由。不能进就回首页，不显示空白页或别人的页面。 */
+function routeAllowed(parts, u) {
+  const top = parts[0] ?? '';
+  if (top === 'admin') return isAdmin(u);
+  if (top === 'reviews') return canReviewUser(u);
+  // 消息是任何登录者都有的收件箱：管理员与审核员也会收到「你审的方案有新版本」这类通知。
+  // 不能跟着下面的 my/* 一起限定为学生，否则导航上看得见、点进去被弹回首页。
+  if (top === 'my' && parts[1] === 'messages') return true;
+  if (top === 'my' || top === 'apply') return isStudent(u);
+  if (top === 'manage') return u.roles.includes('owner') || isAdmin(u);
+  return true;
+}
+
+function layout(inner, active) {
+  const u = state.user;
+  const items = navItems(u);
+  return `
+    <div class="topbar"><div class="wrap">
+      <span class="brand">劳动时平台</span>
+      <span class="userbox"><span class="muted tiny">${esc(u.name)}</span>
+        <button class="ghost tiny" id="logout">退出</button></span>
+      <nav class="nav">
+        ${items.map(([href, label, key]) => {
+          const badge = key === 'messages' && state.unread > 0
+            ? `<span class="navdot">${state.unread > 99 ? '99+' : state.unread}</span>` : '';
+          return `<a href="${href}" class="${active === key ? 'active' : ''}">${label}${badge}</a>`;
+        }).join('')}
+      </nav>
+    </div></div>
+    <div class="wrap">${inner}</div>`;
+}
+
+const notice = (msg, kind = '') => (msg ? `<div class="notice ${kind}">${esc(msg)}</div>` : '');
+
+const backLink = (href, label) => `<p class="crumbs"><a href="${href}">← 返回${label}</a></p>`;
+
+/**
+ * 页面内二次确认。
+ * 不用 confirm()/alert()：预览面板把站点放在 iframe 里，模态对话框被拦截，
+ * 表现为「点了没反应」——「清除草稿没有用」就是这个原因，不是接口坏了。
+ */
+function armConfirm(btn, text, run) {
+  if (btn.dataset.armed === '1') {
+    btn.dataset.armed = '0';
+    btn.textContent = btn.dataset.orig ?? btn.textContent;
+    run();
+    return;
+  }
+  btn.dataset.armed = '1';
+  btn.dataset.orig = btn.textContent;
+  btn.textContent = text;
+  setTimeout(() => {
+    if (btn.dataset.armed === '1') {
+      btn.dataset.armed = '0';
+      btn.textContent = btn.dataset.orig;
+    }
+  }, 5000);
+}
+
+// 自动保存的定时器放在模块级：重画页面时也要能掐掉，
+// 否则「清除草稿」之后，之前排队的那次保存会把草稿又写回来。
+let draftTimer = null;
+function stopDraftTimer() {
+  if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
+}
+
+function bindLogout() {
+  const btn = document.getElementById('logout');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
+    state.user = null;
+    location.hash = '';
+    renderLogin();
+  });
+}
+
+// ── 登录 ────────────────────────────────────────────────────────────────
+function renderLogin(message = '') {
+  app.innerHTML = `
+    <div class="login-box"><div class="card">
+      <h1 style="margin-top:0">登录</h1>
+      <p class="muted">用学号与密码登录。忘记密码请联系管理员重置。</p>
+      ${notice(message, 'error')}
+      <form id="login-form">
+        <label for="no">学号</label>
+        <input id="no" inputmode="numeric" autocomplete="username" required>
+        <label for="pw">密码</label>
+        <input id="pw" type="password" autocomplete="current-password" required>
+        <div style="margin-top:16px"><button type="submit">登录</button></div>
+      </form>
+    </div></div>`;
+
+  document.getElementById('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/auth/login', {
+        method: 'POST',
+        body: {
+          studentNo: document.getElementById('no').value.trim(),
+          password: document.getElementById('pw').value
+        }
+      });
+      // 关键：登录一律先回到本角色的首页。
+      // 之前只在「没有 hash」时才跳，结果上一个会话的 #/my/applications 留着，
+      // 审核员一登录就进了学生页面。地址是共享的，身份是新的，必须重置。
+      state.user = r.user;
+      await refreshUnread();
+      location.hash = `#${homeHash(r.user)}`;
+      await render();
+    } catch (err) {
+      renderLogin(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+function renderForcePassword(message = '') {
+  app.innerHTML = `
+    <div class="login-box"><div class="card">
+      <h1 style="margin-top:0">请先设置新密码</h1>
+      <p class="muted">首次登录必须修改密码后才能使用其他功能。</p>
+      ${notice(message, 'error')}
+      <form id="pw-form">
+        <label for="np">新密码</label>
+        <input id="np" type="password" autocomplete="new-password" required>
+        <div class="hint">至少 8 位，不能是纯数字。</div>
+        <label for="np2">再输一次</label>
+        <input id="np2" type="password" autocomplete="new-password" required>
+        <div style="margin-top:16px"><button type="submit">保存并继续</button></div>
+      </form>
+    </div></div>`;
+
+  document.getElementById('pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const np = document.getElementById('np').value;
+    if (np !== document.getElementById('np2').value) { renderForcePassword('两次输入不一致'); return; }
+    try {
+      await api('/api/me/password', { method: 'POST', body: { newPassword: np } });
+      renderLogin('密码已修改，请用新密码重新登录。');
+    } catch (err) {
+      renderForcePassword(err.message);
+    }
+  });
+}
+
+// ── 联系方式小卡 ────────────────────────────────────────────────────────
+function contactBlock(person, { label = '联系' } = {}) {
+  if (!person) return '';
+  if (person.hidden) return `<div class="tiny muted">${label}方式：本人未公开，请通过管理台转达。</div>`;
+  const bits = [];
+  if (person.email) bits.push(`邮箱 ${esc(person.email)}`);
+  if (person.wechat) bits.push(`企业微信 ${esc(person.wechat)}`);
+  if (bits.length === 0) return `<div class="tiny muted">${label}方式：尚未填写</div>`;
+  return `<div class="tiny">${label}方式：${bits.join(' · ')}${person.note ? `<div class="muted">${esc(person.note)}</div>` : ''}</div>`;
+}
+
+// ── 异常申报的展示（负责人、管理员、学生三处共用） ──────────────────────
+const REPORT_STATUS = {
+  pending: ['warn', '待核实'], reviewing: ['warn', '核验中'], needs_info: ['warn', '需补充材料'],
+  accepted: ['ok', '已认可'], recorded: ['ok', '已记录'], rejected: ['danger', '不认可']
+};
+
+const REPORT_TYPES = {
+  overtime: '加班/超时', missed_checkin: '漏签到', missed_checkout: '漏签退',
+  substitute: '顶替', other: '其他'
+};
+
+/** 一份申报的卡片。showActivity 用在跨活动列表里。 */
+function reportCard(r, { showActivity = false, actions = '' } = {}) {
+  const [cls, text] = REPORT_STATUS[r.status] ?? ['', r.status];
+  const imgs = r.evidence ?? [];
+  const live = imgs.filter((e) => !e.deletedAt);
+  const gone = imgs.filter((e) => e.deletedAt);
+  const thumbs = live.map((e) => `
+    <a href="/api/reports/${r.reportId}/evidence/${e.evidenceId}" target="_blank" rel="noopener">
+      <img src="/api/reports/${r.reportId}/evidence/${e.evidenceId}" alt="佐证图片"
+           style="width:96px;height:96px;object-fit:cover;border-radius:6px;margin-right:6px">
+    </a>`).join('');
+  return `
+    <div class="card">
+      <div class="spread">
+        <div>
+          <strong>${esc(r.typeText)}</strong>
+          <span class="tiny muted">${esc(r.occurredOn)} · 由 ${esc(r.submittedByName ?? '—')} 提交</span>
+          ${showActivity ? `<div class="tiny muted">${esc(r.activityTitle ?? '')}</div>` : ''}
+        </div>
+        <span class="badge ${cls}">${text}</span>
+      </div>
+      <div class="tiny" style="margin-top:6px">涉及：${r.people.map((p) => `${esc(p.name)}（${esc(p.roleText)}）`).join('、') || '—'}</div>
+      <p style="margin:8px 0">${esc(r.narrative)}</p>
+      ${r.periodStart ? `<div class="tiny muted">实际时段：${esc(shortTime(r.periodStart))} – ${esc(shortTime(r.periodEnd))}</div>` : ''}
+      <div style="margin-top:8px">${thumbs || '<span class="tiny muted">佐证图片：已按规则删除</span>'}</div>
+      ${gone.length && live.length ? `<div class="tiny muted">另有 ${gone.length} 张已删除</div>` : ''}
+      ${r.deleteAfter ? `<div class="tiny muted">图片将于 ${esc(r.deleteAfterText)} 自动删除，文字说明与记录保留。</div>` : ''}
+      ${r.reviewNote ? `<div class="tiny" style="margin-top:6px">审核意见：${esc(r.reviewNote)}</div>` : ''}
+      ${actions ? `<div class="row" style="margin-top:10px">${actions}</div>` : ''}
+    </div>`;
+}
+
+/** 把一个 File 读成 base64（不带 data: 前缀，服务端自己按 mime 判）。 */
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(new Error('图片读取失败，换一张试试'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * 把一个 CSV 文件读成文本。
+ * Excel 在中文 Windows 上「另存为 CSV」默认是 GBK，直接按 UTF-8 读会得到乱码，
+ * 而且乱码的学号会一路混过格式校验跑到数据库里。所以先严格按 UTF-8 试，失败再退 GB18030。
+ */
+function readCsvFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const buf = reader.result;
+      try {
+        resolve({ text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'UTF-8' });
+      } catch {
+        try {
+          resolve({ text: new TextDecoder('gb18030').decode(buf), encoding: 'GB18030' });
+        } catch {
+          reject(new Error('这个文件读不出文字，可能是 xlsx 而不是 csv。用 Excel 另存为 CSV 再试。'));
+        }
+      }
+    };
+    reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+// ── 活动列表 ────────────────────────────────────────────────────────────
+async function renderActivities() {
+  const { items } = await api('/api/activities');
+  const body = items.length === 0
+    ? '<div class="empty">目前没有正在招募的活动。</div>'
+    : items.map((a) => `
+      <div class="card">
+        <div class="spread">
+          <h3><a href="#/activities/${a.activityId}">${esc(a.title)}</a></h3>
+          <span class="badge">参与者余 ${a.participant.remaining}</span>
+        </div>
+        <div class="muted">${esc(a.timeText ?? `${a.startText} – ${a.endText}`)}</div>
+        <div class="muted">${esc(a.place)}${a.placeNote ? `（${esc(a.placeNote)}）` : ''}</div>
+        <div class="tiny ${a.enrollClosed ? 'muted' : ''}">${a.enrollClosed ? '报名已截止' : `报名截止 ${esc(a.enrollDeadlineText)}`}</div>
+        <div class="row" style="margin-top:8px">
+          <span class="badge">参与者 ${a.participant.admitted}/${a.participant.capacity}</span>
+          <span class="badge">工作人员 ${a.worker.admitted}/${a.worker.capacity}</span>
+        </div>
+      </div>`).join('');
+  app.innerHTML = layout(`<h1>正在招募的活动</h1>${body}`, 'activities');
+  bindLogout();
+}
+
+// ── 流程步骤（活动详情与方案审阅共用） ──────────────────────────────────
+function stepsBlock(steps, hints = []) {
+  if (!steps || steps.length === 0) return '<p class="muted">未填写活动流程。</p>';
+  const items = steps.map((s) => `
+    <li>
+      <span class="badge tiny">第 ${s.no} 步</span>
+      <span>${esc(s.text)}</span>
+      ${s.tags.length ? `<span class="tiny muted">（${s.tags.map((t) => esc(t)).join(' / ')}）</span>` : ''}
+    </li>`).join('');
+  return `
+    <ol class="steps">${items}</ol>
+    ${hints && hints.length ? `<p class="tiny muted">自动核对（按文字关键词识别，可能误判，例如写「扫码入册」不含「签到」二字）：${hints.map((h) => esc(h)).join('、')}。仅供参考，请以流程内容本身为准。</p>` : ''}`;
+}
+
+// ── 活动详情 ────────────────────────────────────────────────────────────
+async function renderActivityDetail(id, message = '', isError = false) {
+  let item;
+  try {
+    ({ item } = await api(`/api/activities/${id}`));
+  } catch {
+    app.innerHTML = layout('<div class="empty">活动不存在或已下线。</div>', 'activities');
+    bindLogout();
+    return;
+  }
+
+  const mine = item.myEnrollment;
+  const postRows = item.posts.map((p) => `
+    <tr>
+      <td>${esc(p.name)}</td>
+      <td>${esc(p.duties ?? '—')}<div class="tiny muted">能力要求：${p.requirements ? esc(p.requirements) : '不限'}</div></td>
+      <td>${hoursText(p.presetMinutes ?? p.preset_minutes)}</td>
+      <td>${p.remaining}/${p.capacity}</td>
+    </tr>`).join('');
+
+  let actionBlock = '';
+  if (!isStudent(state.user)) {
+    actionBlock = `<div class="notice">你当前的身份是${isAdmin(state.user) ? '管理员' : '审核人员'}，不参与活动报名。</div>`;
+  } else if (mine && ['pending', 'admitted', 'waitlisted'].includes(mine.status)) {
+    actionBlock = `
+      <div class="notice">
+        你已以「${KIND_TEXT[mine.kind] ?? mine.kind}」身份报名，当前状态：${STATUS_TEXT[mine.status] ?? mine.status}。
+        ${mine.queueSeq ? `候补第 ${mine.queueSeq} 位。` : ''}
+      </div>`;
+  } else if (item.enrollClosed) {
+    actionBlock = `<div class="notice">报名已于 ${esc(item.enrollDeadlineText)} 截止。如果已经报名，可以在「我的报名」查看状态。</div>`;
+  } else {
+    const options = item.posts.map((p) => `<option value="${p.postId}">${esc(p.name)}（余 ${p.remaining}）</option>`).join('');
+    actionBlock = `
+      <h2>报名</h2>
+      <form id="apply-form" class="card">
+        <label for="kind">报名身份</label>
+        <select id="kind">
+          <option value="participant">参与者（按报名顺序录取，不需要选岗位）</option>
+          <option value="worker">工作人员（需选择志愿岗位）</option>
+        </select>
+        <div id="worker-fields" hidden style="display:none">
+          <label for="first">第一志愿岗位</label>
+          <select id="first">${options}</select>
+          <label for="second">第二志愿（可选）</label>
+          <select id="second"><option value="">不填第二志愿</option>${options}</select>
+          <label for="exp">相关经历（可选）</label>
+          <textarea id="exp" rows="2" placeholder="简单说明你做过类似的事"></textarea>
+        </div>
+        <div style="margin-top:14px"><button type="submit">提交报名</button></div>
+      </form>`;
+  }
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${backLink('#/activities', '活动列表')}
+    <h1>${esc(item.title)}</h1>
+    <div class="card">
+      <div><strong>${esc(item.timeText ?? `${item.startText} – ${item.endText}`)}</strong></div>
+      <div>场地：${esc(item.place)}${item.placeNote ? ` <span class="muted">（${esc(item.placeNote)}）</span>` : ''}</div>
+      <div class="tiny ${item.enrollClosed ? 'muted' : ''}" style="margin-top:6px">
+        ${item.enrollClosed
+          ? `报名已于 ${esc(item.enrollDeadlineText)} 截止`
+          : `报名截止：${esc(item.enrollDeadlineText)}${item.enrollDeadlineHours !== null ? `（活动开始前 ${esc(item.enrollDeadlineHours)} 小时）` : ''}`}
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span class="badge">参与者 ${item.participant.admitted}/${item.participant.capacity}，余 ${item.participant.remaining}</span>
+        ${item.participant.waitlisted ? `<span class="badge warn">候补 ${item.participant.waitlisted}</span>` : ''}
+      </div>
+    </div>
+
+    <h2>参加这个活动会经过什么</h2>
+    <div class="card">
+      <ol class="steps">
+        <li>在此页报名。参与者按顺序录取；工作人员按志愿分两轮录取。</li>
+        <li>录取后，本页与「我的报名」会出现群入口，进群对接具体安排。</li>
+        <li>按上面写的时间到场，完成<strong>签到</strong>；结束时完成<strong>签退</strong>。</li>
+        <li>签到签退都正常的，系统按岗位预设劳动时直接报管理员批准，你不需要操作。</li>
+        <li>没签到、没签退、加班或替班等情况，由负责人提交异常申报，管理员核实后才记录。</li>
+        <li>已记录的劳动时在「我的劳动时」查看，按活动、咖啡屋、劳动维护场地、学校统一发放分类累计。</li>
+      </ol>
+    </div>
+
+    ${item.background ? `<h2>活动背景与目的</h2><p>${esc(item.background)}</p>` : ''}
+    ${item.content ? `<h2>活动内容与形式</h2><p>${esc(item.content)}</p>` : ''}
+    <h2>活动流程</h2>
+    ${stepsBlock(item.processSteps, [])}
+
+    ${item.safety ? `<h2>安全与应急</h2><p>${esc(item.safety)}</p>` : ''}
+
+    <h2>劳动岗位</h2>
+    <table>
+      <thead><tr><th>岗位</th><th>职责与要求</th><th>劳动时</th><th>剩余/名额</th></tr></thead>
+      <tbody>${postRows || '<tr><td colspan="4" class="muted">未设置岗位</td></tr>'}</tbody>
+    </table>
+    <p class="tiny muted">岗位劳动时为预设值，最终认定以签到签退记录与管理员批准结果为准，不是参加即得。</p>
+
+    ${actionBlock}
+
+    ${item.groupLink ? `
+      <h2>群入口</h2>
+      <div class="card">
+        ${item.groupLink.url ? `<p><a href="${esc(item.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a></p>` : ''}
+        ${item.groupLink.note ? `<p class="tiny muted">${esc(item.groupLink.note)}</p>` : ''}
+      </div>` : ''}
+  `, 'activities');
+
+  bindLogout();
+
+  const kindSel = document.getElementById('kind');
+  const workerFields = document.getElementById('worker-fields');
+  if (kindSel && workerFields) {
+    kindSel.addEventListener('change', () => {
+      const isWorker = kindSel.value === 'worker';
+      workerFields.hidden = !isWorker;
+      workerFields.style.display = isWorker ? 'block' : 'none';
+    });
+  }
+
+  const form = document.getElementById('apply-form');
+  if (form) {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const kind = document.getElementById('kind').value;
+      const body = { kind };
+      if (kind === 'worker') {
+        body.firstPostId = Number(document.getElementById('first').value);
+        const second = document.getElementById('second').value;
+        body.secondPostId = second ? Number(second) : null;
+        body.experience = document.getElementById('exp').value;
+      }
+      const btn = form.querySelector('button');
+      btn.disabled = true;
+      try {
+        await api(`/api/activities/${id}/apply`, { method: 'POST', body });
+        await renderActivityDetail(id, '报名已提交。');
+      } catch (err) {
+        await renderActivityDetail(id, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+}
+
+// ── 我的报名 ────────────────────────────────────────────────────────────
+async function renderMyEnrollments() {
+  const { items } = await api('/api/my/enrollments');
+  const rows = items.map((it) => `
+    <div class="card">
+      <div class="spread">
+        <h3><a href="#/activities/${it.activityId}">${esc(it.title)}</a></h3>
+        <span class="badge ${it.status === 'admitted' ? 'ok' : it.status === 'waitlisted' ? 'warn' : ''}">${STATUS_TEXT[it.status] ?? it.status}</span>
+      </div>
+      <div class="muted">${esc(it.startText)} – ${esc(it.endText)} · ${esc(it.place)}</div>
+      <div class="row" style="margin-top:8px">
+        <span class="badge">${KIND_TEXT[it.kind] ?? it.kind}</span>
+        ${it.admittedPost ? `<span class="badge ok">岗位：${esc(it.admittedPost.name)}</span>` : ''}
+        ${it.queueSeq ? `<span class="badge warn">候补第 ${it.queueSeq} 位</span>` : ''}
+      </div>
+      ${it.firstPost ? `<div class="tiny muted" style="margin-top:6px">第一志愿：${esc(it.firstPost.name)}${it.secondPost ? ` · 第二志愿：${esc(it.secondPost.name)}` : ''}</div>` : ''}
+      ${it.eligibilityNote ? `<div class="tiny muted">说明：${esc(it.eligibilityNote)}</div>` : ''}
+      ${it.groupLink ? `<div style="margin-top:8px">${it.groupLink.url ? `<a href="${esc(it.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a>` : ''}${it.groupLink.note ? `<div class="tiny muted">${esc(it.groupLink.note)}</div>` : ''}</div>` : ''}
+    </div>`).join('');
+
+  app.innerHTML = layout(`<h1>我的报名</h1>${rows || '<div class="empty">还没有报名任何活动。</div>'}`, 'enrollments');
+  bindLogout();
+}
+
+// ── 我的邀请 ────────────────────────────────────────────────────────────
+async function renderMyInvitations(message = '', isError = false) {
+  const { items } = await api('/api/my/invitations');
+  const cards = items.map((inv) => `
+    <div class="card">
+      <h3>${esc(inv.activityTitle)}</h3>
+      <div class="muted">${esc(inv.activityStartText)} · ${esc(inv.place)}</div>
+      <table>
+        <tr><th>岗位</th><td>${esc(inv.postName)}</td></tr>
+        <tr><th>职责</th><td>${esc(inv.duties ?? '—')}</td></tr>
+        <tr><th>能力要求</th><td>${esc(inv.requirements ?? '不限')}</td></tr>
+        <tr><th>工作时段</th><td>${esc(inv.workStart ?? '与活动同期')}${inv.workEnd ? ` – ${esc(inv.workEnd)}` : ''}</td></tr>
+        <tr><th>劳动时</th><td>${hoursText(inv.presetMinutes)}</td></tr>
+        <tr><th>答复期限</th><td>${esc(inv.deadlineText)}</td></tr>
+      </table>
+      <div class="row" style="margin-top:10px">
+        <button data-accept="${inv.invitationId}">接受</button>
+        <button class="ghost" data-decline="${inv.invitationId}">拒绝</button>
+      </div>
+      <div class="tiny muted" style="margin-top:8px">未在期限内答复视为未接受，该调剂会自动失效。</div>
+    </div>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>我的岗位调剂</h1>
+    <p class="muted">负责人可能为没录取的岗位候补调剂一个岗位，向你提出一份调剂，等你确认。拒绝不影响原志愿与候补顺位；不答复不等于接受。</p>
+    ${cards || '<div class="empty">目前没有待确认的岗位调剂。</div>'}`, 'invitations');
+  bindLogout();
+
+  app.querySelectorAll('[data-accept]').forEach((b) => b.addEventListener('click', () => respondInvitation(b.dataset.accept, true)));
+  app.querySelectorAll('[data-decline]').forEach((b) => b.addEventListener('click', () => respondInvitation(b.dataset.decline, false)));
+}
+
+async function respondInvitation(id, accept) {
+  try {
+    const r = await api(`/api/invitations/${id}/respond`, { method: 'POST', body: { accept } });
+    if (r.accepted === false) await renderMyInvitations(r.message || '无法接受该调剂。', true);
+    else await renderMyInvitations(accept ? '已接受，岗位已确定。' : '已拒绝，你仍在候补中。');
+  } catch (err) {
+    await renderMyInvitations(err.message, true);
+  }
+}
+
+// ── 我的劳动时 ──────────────────────────────────────────────────────────
+async function renderMyHours() {
+  const data = await api('/api/hours/mine');
+  const s = data.summary;
+  const cards = Object.entries(s.bySource).map(([, v]) => `
+    <div class="card">
+      <div class="spread">
+        <div>${esc(v.label)}</div>
+        <div><strong>${hoursText(v.totalMinutes)}</strong></div>
+      </div>
+      ${v.adjustedMinutes !== 0 ? `<div class="tiny muted">原始 ${hoursText(v.baseMinutes)}，调整 ${v.adjustedMinutes > 0 ? '+' : ''}${hoursText(v.adjustedMinutes)}</div>` : ''}
+    </div>`).join('');
+
+  const rows = data.ledger.map((r) => `
+    <tr>
+      <td>${esc(String(r.recorded_at).slice(0, 10))}</td>
+      <td>${esc(r.sourceLabel)}</td>
+      <td>${hoursText(r.netMinutes)}</td>
+    </tr>`).join('');
+
+  app.innerHTML = layout(`
+    <h1>我的劳动时</h1>
+    <div class="card">
+      <div class="spread">
+        <div class="muted">累计已记录</div>
+        <div><strong style="font-size:20px">${hoursText(s.totalMinutes)}</strong></div>
+      </div>
+      ${s.hasRecords ? '' : '<div class="tiny muted">尚无已记录的劳动时。提交与审核中的记录不计入累计。</div>'}
+    </div>
+    ${cards}
+    ${data.ledger.length ? `
+      <h2>记录明细</h2>
+      <table><thead><tr><th>记录时间</th><th>来源</th><th>劳动时</th></tr></thead><tbody>${rows}</tbody></table>
+      <p class="tiny muted">明细只含已正式记录的条目；已提交但尚未批准的记录不在其中。</p>` : ''}
+  `, 'hours');
+  bindLogout();
+}
+
+// ── 现场签到（学生端） ──────────────────────────────────────────────────
+// 学生用手机扫码进入，或从导航直接进。二维码里的 tick/sign 用来证明
+// 「这是负责人此刻要签的这场活动、且没过期」，本人身份仍靠登录态。
+async function renderCheckin(activityId = null, tick = null, sign = null, message = '', isError = false) {
+  let items = [];
+  try {
+    ({ items } = await api('/api/my/checkin'));
+  } catch (err) {
+    app.innerHTML = layout(`<div class="notice error">${esc(err.message)}</div>`, 'checkin');
+    bindLogout();
+    return;
+  }
+
+  const doAction = async (actId, kind) => {
+    const btn = document.querySelector(`[data-checkin="${actId}:${kind}"]`);
+    if (btn) btn.disabled = true;
+    try {
+      // 扫码进入时带 tick/sign；从导航列表直接点则不带（靠时间窗与录取名单两道防线）
+      const body = { activityId: actId, kind };
+      if (tick && sign && Number(activityId) === actId) {
+        body.tick = tick; body.sign = sign;
+      }
+      const r = await api('/api/checkin', { method: 'POST', body });
+      await renderCheckin(null, null, null,
+        `${kind === 'check_in' ? '签到' : '签退'}成功 · ${esc(r.occurredAtText)}${r.role === 'worker' ? ' · 工作人员' : ' · 参与者'}`);
+    } catch (err) {
+      await renderCheckin(null, null, null, err.message, true);
+    }
+  };
+
+  const cards = items.map((it) => `
+    <div class="card">
+      <div class="spread">
+        <div><strong>${esc(it.title)}</strong></div>
+        <span class="badge ${it.role === 'worker' ? '' : 'warn'}">${it.role === 'worker' ? '工作人员' : '参与者'}</span>
+      </div>
+      <div class="muted">${esc(it.timeText)} · ${esc(it.place)}</div>
+      <div class="row" style="margin-top:10px">
+        ${it.canCheckIn
+          ? `<button data-checkin="${it.activityId}:check_in">签到</button>`
+          : `<span class="badge ${it.checkedIn ? 'ok' : ''}">${it.checkedIn ? '已签到' : '未到签到时间'}</span>`}
+        ${it.canCheckOut
+          ? `<button class="ghost" data-checkin="${it.activityId}:check_out">签退</button>`
+          : `<span class="badge ${it.checkedOut ? 'ok' : ''}">${it.checkedOut ? '已签退' : '未到签退时间'}</span>`}
+      </div>
+    </div>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>现场签到</h1>
+    <p class="muted">这里列出你现在能签到／签退的活动。扫码进入会直接跳到对应活动。</p>
+    ${cards || '<div class="empty">当前没有可签到的活动。签到窗口是活动开始前 60 分钟到活动结束。</div>'}
+    <p class="tiny muted">参与者签到不自动计劳动时；如需计入，由活动负责人在异常申报里提交。</p>
+  `, 'checkin');
+  bindLogout();
+
+  app.querySelectorAll('[data-checkin]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const [actId, kind] = btn.dataset.checkin.split(':');
+      await doAction(Number(actId), kind);
+    });
+  });
+
+  // 扫码直达：URL 里带了活动与票据，直接尝试签到（默认签到，签退另点）
+  if (activityId && tick && sign) {
+    const target = items.find((it) => it.activityId === Number(activityId));
+    if (target && target.canCheckIn) {
+      await doAction(Number(activityId), 'check_in');
+    }
+  }
+}
+
+// ── 消息 ────────────────────────────────────────────────────────────────
+// 系统的通知一直在投递（报名结果、调剂、活动变动、申报结论），但一直没有收件箱，
+// 学生看不到就等于没发。这一页就是补上这一端。
+async function renderMessages(message = '', isError = false, onlyUnread = false) {
+  let data;
+  try {
+    data = await api(`/api/my/messages${onlyUnread ? '?onlyUnread=1' : ''}`);
+  } catch (err) {
+    app.innerHTML = layout(`<div class="notice error">${esc(err.message)}</div>`, 'messages');
+    bindLogout();
+    return;
+  }
+  state.unread = Number(data.unread) || 0;
+
+  const rows = (data.items ?? []).map((m) => `
+    <div class="card ${m.read ? '' : 'unread'}" data-msg="${m.id}">
+      <div class="spread">
+        <div>
+          <span class="badge">${esc(m.categoryText)}</span>
+          <strong style="margin-left:6px">${esc(m.title)}</strong>
+        </div>
+        <span class="tiny muted">${esc(m.createdAtText ?? m.createdAt ?? '')}</span>
+      </div>
+      ${m.body ? `<div style="margin-top:6px">${esc(m.body)}</div>` : ''}
+      <div class="row" style="margin-top:8px">
+        ${m.link ? `<a class="tiny" href="#${esc(m.link)}" data-goto="${m.id}">去看看 →</a>` : ''}
+        ${m.read ? '<span class="tiny muted">已读</span>' : `<button class="ghost tiny" data-mark="${m.id}">标为已读</button>`}
+      </div>
+    </div>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>消息</h1>
+    <div class="spread">
+      <p class="muted" style="margin:0">共 ${(data.items ?? []).length} 条${onlyUnread ? '未读' : ''}通知。系统只在有事发生时通知你，不发例行提醒。</p>
+      <div class="row">
+        <a class="tiny" href="#/my/messages${onlyUnread ? '' : '/unread'}">${onlyUnread ? '看全部' : '只看未读'}</a>
+        ${state.unread > 0 ? '<button class="ghost tiny" id="msg-all">全部标为已读</button>' : ''}
+      </div>
+    </div>
+    ${rows || '<div class="empty">没有消息。</div>'}`, 'messages');
+  bindLogout();
+
+  const reload = (msg, err) => renderMessages(msg, err, onlyUnread);
+
+  app.querySelectorAll('[data-mark]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      await api('/api/my/messages/read', { method: 'POST', body: { ids: [Number(b.dataset.mark)] } });
+      await refreshUnread();
+      await reload();
+    } catch (err) { await reload(err.message, true); }
+  }));
+
+  // 点「去看看」顺带标已读：既然已经去看内容了，还留着未读标记就是假的。
+  app.querySelectorAll('[data-goto]').forEach((a) => a.addEventListener('click', async () => {
+    try {
+      await api(`/api/my/messages/${Number(a.dataset.goto)}/read`, { method: 'POST' });
+      await refreshUnread();
+    } catch { /* 标已读失败不该挡住跳转 */ }
+  }));
+
+  const all = document.getElementById('msg-all');
+  if (all) all.addEventListener('click', () => armConfirm(all, '再点一次全部标为已读', async () => {
+    try {
+      await api('/api/my/messages/read', { method: 'POST', body: {} });
+      await refreshUnread();
+      await reload('已全部标为已读。');
+    } catch (err) { await reload(err.message, true); }
+  }));
+}
+
+// ── 我的申请 ────────────────────────────────────────────────────────────
+async function renderMyApplications(message = '', isError = false) {
+  const { items } = await api('/api/my/applications');
+  const cards = items.map((a) => `
+    <div class="card">
+      <div class="spread">
+        <h3><a href="#/my/applications/${a.id}">${esc(a.title)}</a></h3>
+        <span class="badge ${a.current_stage === 'published' ? 'ok' : String(a.current_stage).startsWith('returned') ? 'warn' : ''}">${STAGE_TEXT[a.current_stage] ?? a.current_stage}</span>
+      </div>
+      <div class="tiny muted">方案版本 ${a.version_count} · 更新于 ${shortTime(a.updated_at)}</div>
+      <div class="tiny muted" style="margin-top:6px">${esc(STAGE_NEXT[a.current_stage] ?? '')}</div>
+    </div>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>我的申请</h1>
+    <p><a href="#/apply">＋ 申请一个新活动</a></p>
+    ${cards || '<div class="empty">还没有提交过活动申请。</div>'}`, 'applications');
+  bindLogout();
+}
+
+// ── 方案表单（新申请 / 补正编辑 共用一份） ──────────────────────────────
+// 一份定义三处用：画表单、提交校验、生成申请表。这里只负责画与读。
+
+function localInput(v) {
+  if (!v) return '';
+  return String(v).replace(' ', 'T').slice(0, 16);
+}
+
+function postRowHtml(i, p = {}) {
+  // 已存过的岗位带 preset_minutes（分钟，权威值）；新行只有小时输入
+  const hours = Number.isFinite(p.preset_minutes)
+    ? Number((p.preset_minutes / 60).toFixed(2))
+    : (Number.isFinite(p.hours) ? p.hours : 3);
+  const minutesHint = Number.isFinite(p.preset_minutes)
+    ? `<div class="tiny muted">按 ${p.preset_minutes} 分钟记录${p.preset_minutes % 30 === 0 ? '' : '（不是 0.5 小时整数倍，最终认定待确认）'}</div>`
+    : '';
+  return `
+    <div class="post-row" data-row="${i}" style="border-top:1px solid var(--line);padding-top:10px;margin-top:10px">
+      <div class="row"><strong class="tiny">岗位 ${i + 1}</strong><button type="button" class="ghost tiny" data-remove="${i}">删除</button></div>
+      <label>岗位名称</label><input data-f="name" maxlength="40" value="${esc(p.name ?? '')}">
+      <label>职责范围</label><input data-f="duties" maxlength="120" value="${esc(p.duties ?? '')}">
+      <label>能力要求（选填）</label><input data-f="requirements" maxlength="80" placeholder="留空表示不限" value="${esc(p.requirements ?? '')}">
+      <div class="row" style="margin-top:8px">
+        <div style="flex:1"><label>人数</label><input data-f="capacity" type="number" min="1" step="1" value="${Number(p.capacity ?? 1)}"></div>
+        <div style="flex:1"><label>劳动时</label>
+          <div class="row"><input data-f="hours" type="number" min="0.5" step="0.5" value="${hours}" style="flex:1"><span class="muted" style="line-height:2.4">小时</span></div>
+          ${minutesHint}
+        </div>
+      </div>
+    </div>`;
+}
+
+function planFormHtml(p = {}, { reviewers = [], showReviewer = false } = {}) {
+  const posts = Array.isArray(p.posts) && p.posts.length ? p.posts : [{}];
+  const reviewerOpts = reviewers.map((r) => {
+    const c = [r.email, r.wechat].filter(Boolean).join(' / ');
+    return `<option value="${r.id}">${esc(r.name)}${c ? `（${esc(c)}）` : '（未提供联系方式）'}</option>`;
+  }).join('');
+
+  return `
+    <form id="plan-form" class="card">
+      <label for="title">活动主题</label>
+      <input id="title" maxlength="60" value="${esc(p.title ?? '')}">
+      <div class="hint">一句话说清做什么，不要写「有意义的活动」这类看不出内容的话。</div>
+
+      <label for="contact_phone">联系电话</label>
+      <input id="contact_phone" maxlength="20" value="${esc(p.contact_phone ?? '')}">
+      <div class="hint">只给审核人员看，不会展示给学生。</div>
+
+      <label for="place">活动场地</label>
+      <input id="place" maxlength="40" value="${esc(p.place ?? '')}">
+      <div class="hint">填场地编号，如 B205；校外场地写具体地点。</div>
+
+      <label for="place_note">场地说明（选填）</label>
+      <input id="place_note" maxlength="120" placeholder="例如：东门进，三楼左转" value="${esc(p.place_note ?? '')}">
+
+      <div class="row">
+        <div style="flex:1"><label for="start_at">开始时间</label><input id="start_at" type="datetime-local" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
+        <div style="flex:1"><label for="end_at">结束时间</label><input id="end_at" type="datetime-local" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
+      </div>
+      <div class="hint" id="weekday-hint">时间按北京时间填写，界面上会显示对应的星期。</div>
+
+      <label for="participant_capacity">参与者名额</label>
+      <input id="participant_capacity" type="number" min="1" max="500" value="${Number(p.participant_capacity ?? 20)}">
+
+      <label for="background">活动背景与目的</label>
+      <textarea id="background" rows="3" maxlength="800">${esc(p.background ?? '')}</textarea>
+
+      <label for="content">活动内容与形式</label>
+      <textarea id="content" rows="3" maxlength="800">${esc(p.content ?? '')}</textarea>
+
+      <label for="process">活动流程</label>
+      <textarea id="process" rows="5" maxlength="1200" placeholder="每行写一步（直接按回车换行即可，不用打特殊符号）：
+08:45 集合签到（图书馆门前）
+09:00 分组作业
+11:30 回收物资
+11:45 签退解散">${esc(p.process ?? '')}</textarea>
+      <div class="hint">按回车换行最稳；用分号、逗号或「→」分隔也能识别。必须包含集合、签到、签退、解散——签到签退决定劳动时能不能被认定。</div>
+
+      <h2>劳动岗位</h2>
+      <div id="post-list">${posts.map((post, i) => postRowHtml(i, post)).join('')}</div>
+      <p><button type="button" class="ghost" id="add-post">＋ 添加岗位</button></p>
+
+      <label for="safety">安全与应急（选填）</label>
+      <textarea id="safety" rows="2" maxlength="600">${esc(p.safety ?? '')}</textarea>
+
+      ${showReviewer ? `
+        <label for="reviewer">一级审核人</label>
+        <select id="reviewer">${reviewerOpts || '<option value="">暂无可用审核人</option>'}</select>
+        <div class="hint">提交后由这一位先审。可在提交前先与他沟通方案。</div>` : ''}
+
+      <div class="row" style="margin-top:16px">
+        <button type="submit" id="submit-plan">保存并提交</button>
+        <button type="button" class="ghost" id="save-draft">存为草稿</button>
+        <span class="tiny muted" id="draft-state" style="line-height:2.6"></span>
+      </div>
+    </form>`;
+}
+
+/** 提交前先在本页挡住明显错误：少一次往返，也避免把「时间填反」当业务错误报。 */
+function checkSchedule(root) {
+  const start = root.querySelector('#start_at')?.value;
+  const end = root.querySelector('#end_at')?.value;
+  if (!start || !end) return '请填写开始时间与结束时间';
+  if (new Date(start).getTime() < Date.now() - 60_000) return '开始时间不能早于当前时间，请重新选择';
+  if (new Date(end).getTime() <= new Date(start).getTime()) return '结束时间必须晚于开始时间';
+  return null;
+}
+
+/** 从表单读出一份原始 payload（草稿可直接存，提交时由服务端校验）。 */
+function readPlanForm(root) {
+  const posts = [...root.querySelectorAll('.post-row')].map((row) => ({
+    name: row.querySelector('[data-f="name"]').value.trim(),
+    duties: row.querySelector('[data-f="duties"]').value.trim(),
+    requirements: row.querySelector('[data-f="requirements"]').value.trim() || null,
+    capacity: Number(row.querySelector('[data-f="capacity"]').value),
+    hours: Number(row.querySelector('[data-f="hours"]').value)
+  }));
+  return {
+    title: root.querySelector('#title').value.trim(),
+    contact_phone: root.querySelector('#contact_phone').value.trim(),
+    place: root.querySelector('#place').value.trim(),
+    place_note: root.querySelector('#place_note').value.trim() || null,
+    start_at: root.querySelector('#start_at').value,
+    end_at: root.querySelector('#end_at').value,
+    participant_capacity: Number(root.querySelector('#participant_capacity').value),
+    background: root.querySelector('#background').value.trim(),
+    content: root.querySelector('#content').value.trim(),
+    process: root.querySelector('#process').value.trim(),
+    safety: root.querySelector('#safety').value.trim() || null,
+    posts
+  };
+}
+
+/** 表单交互：增删岗位、草稿自动保存。applicationId 为 null 表示新申请。 */
+function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
+  const form = document.getElementById('plan-form');
+  if (!form) return;
+  const list = document.getElementById('post-list');
+  let rowCount = list.querySelectorAll('.post-row').length;
+
+  document.getElementById('add-post').addEventListener('click', () => {
+    list.insertAdjacentHTML('beforeend', postRowHtml(rowCount));
+    rowCount += 1;
+  });
+
+  list.addEventListener('click', (e) => {
+    if (e.target.dataset?.remove === undefined) return;
+    if (list.querySelectorAll('.post-row').length <= 1) {
+      const el = document.getElementById('draft-state');
+      if (el) el.textContent = '至少保留一个岗位';
+      return;
+    }
+    e.target.closest('.post-row').remove();
+  });
+
+  const stateEl = document.getElementById('draft-state');
+  const setState = (t, isError = false) => {
+    if (!stateEl) return;
+    stateEl.textContent = t;
+    stateEl.style.color = isError ? 'var(--danger)' : '';
+  };
+
+  // 选了开始时间就把星期显示出来，省得负责人自己翻日历
+  const startEl = document.getElementById('start_at');
+  const endEl = document.getElementById('end_at');
+  const wdHint = document.getElementById('weekday-hint');
+  const updHint = () => {
+    if (!wdHint) return;
+    if (!startEl || !startEl.value) {
+      wdHint.textContent = '时间按北京时间填写，选完会显示对应的星期。不能选已经过去的时间。';
+      return;
+    }
+    // 结束时间的下限跟着开始时间走，避免选出「结束早于开始」
+    if (endEl) endEl.min = startEl.value;
+    const bad = endEl && endEl.value && new Date(endEl.value) <= new Date(startEl.value);
+    wdHint.textContent = bad
+      ? `时间有误：结束时间必须晚于开始时间（当前 ${fmtLocal(startEl.value)} – ${fmtLocal(endEl.value)}）`
+      : `所选时间：${fmtLocal(startEl.value)}${endEl?.value ? ` – ${fmtLocal(endEl.value)}` : ''}（北京时间）`;
+    wdHint.style.color = bad ? 'var(--danger)' : '';
+  };
+  startEl?.addEventListener('input', updHint);
+  endEl?.addEventListener('input', updHint);
+  updHint();
+
+  const save = async () => {
+    try {
+      const r = await api('/api/drafts/plan', {
+        method: 'PUT',
+        body: { applicationId, payload: readPlanForm(form) }
+      });
+      setState(`草稿已保存 ${shortTime(r.savedAt)}`);
+      if (onDraftSaved) onDraftSaved(r);
+    } catch (err) {
+      setState(`草稿保存失败：${err.message}`);
+    }
+  };
+
+  // 关页面、切后台、跳走时立刻写回一次。
+  // 自动保存是 1.5 秒防抖，直接关掉网页会丢掉最后这一两秒的内容——
+  // 博士问「退出网页进度会不会重置」，答案是：现在不会。
+  const flush = () => {
+    if (!form.isConnected) return;
+    try {
+      fetch('/api/drafts/plan', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ applicationId, payload: readPlanForm(form) }),
+        keepalive: true,          // 页面卸载后请求仍会发出
+        credentials: 'same-origin'
+      });
+    } catch { /* 卸载途中失败不阻塞关闭 */ }
+  };
+  if (state.flushDraft) window.removeEventListener('pagehide', state.flushDraft);
+  if (state.flushVisibility) document.removeEventListener('visibilitychange', state.flushVisibility);
+  state.flushDraft = flush;
+  state.flushVisibility = () => { if (document.visibilityState === 'hidden') flush(); };
+  window.addEventListener('pagehide', state.flushDraft);
+  document.addEventListener('visibilitychange', state.flushVisibility);
+
+  form.addEventListener('input', () => {
+    setState('正在保存…');
+    stopDraftTimer();
+    // 1.5 秒静默后保存，避免每敲一个字就发一次请求
+    draftTimer = setTimeout(() => {
+      // 表单已不在页面上（用户已离开或清除草稿），不再把旧内容写回去
+      if (!form.isConnected) return;
+      save();
+    }, 1500);
+  });
+
+  document.getElementById('save-draft').addEventListener('click', () => {
+    stopDraftTimer();
+    save();
+  });
+
+  return { save, read: () => readPlanForm(form), showErr: (t) => setState(t, true) };
+}
+
+// ── 申请活动（新建） ────────────────────────────────────────────────────
+async function renderApplyForm(message = '', isError = false) {
+  let reviewers = [];
+  try { ({ items: reviewers } = await api('/api/reviewers')); } catch { /* 无审核人时提示 */ }
+
+  let draft = null;
+  try { ({ draft } = await api('/api/drafts/plan')); } catch { /* 无草稿 */ }
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${backLink('#/my/applications', '我的申请')}
+    <h1>申请活动</h1>
+    <p class="muted">提交后你会成为该活动的负责人。方案先经一级审核、再经学工审核，通过后才能发布。</p>
+    ${draft?.payload ? `<div class="notice">已恢复 ${shortTime(draft.updatedAt)} 保存的草稿。如果要重新填写，点下面的「清除草稿」。</div>` : ''}
+    ${draft?.payload ? '<p><button class="ghost tiny" id="clear-draft">清除草稿</button></p>' : ''}
+    ${planFormHtml(draft?.payload ?? {}, { reviewers, showReviewer: true })}`, 'applications');
+  bindLogout();
+
+  const clearBtn = document.getElementById('clear-draft');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => armConfirm(clearBtn, '再点一次清除', async () => {
+      stopDraftTimer();                       // 先掐掉排队中的自动保存
+      try {
+        const r = await api('/api/drafts/plan', { method: 'DELETE' });
+        await renderApplyForm(r.cleared ? '草稿已清除，可以重新填写。' : '本来就没有草稿。');
+      } catch (err) {
+        await renderApplyForm(`清除草稿失败：${err.message}`, true);
+      }
+    }));
+  }
+
+  const applyCtl = bindPlanForm({ applicationId: null });
+
+  document.getElementById('plan-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const reviewerId = Number(document.getElementById('reviewer')?.value);
+    if (!reviewerId) { applyCtl.showErr('请选择一个一级审核人。'); return; }
+    const badTime = checkSchedule(form);
+    if (badTime) { applyCtl.showErr(badTime); return; }
+    const btn = document.getElementById('submit-plan');
+    btn.disabled = true;
+    try {
+      await api('/api/applications', { method: 'POST', body: { payload: readPlanForm(form), reviewerId } });
+      location.hash = '#/my/applications';
+      await renderMyApplications('申请已提交，等待审核。');
+    } catch (err) {
+      // 失败不丢内容：表单内容先存草稿，再重画
+      try {
+        await api('/api/drafts/plan', { method: 'PUT', body: { applicationId: null, payload: readPlanForm(form) } });
+      } catch { /* 存不上也不影响报错 */ }
+      await renderApplyForm(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+// ── 方案只读视图（申请人自查、审核员审阅共用） ──────────────────────────
+function planViewHtml(item) {
+  const p = item.payload ?? {};
+  const posts = Array.isArray(p.posts) ? p.posts : [];
+  const rows = posts.map((x) => `
+    <tr>
+      <td>${esc(x.name ?? '—')}</td>
+      <td>${esc(x.duties ?? '—')}<div class="tiny muted">能力要求：${x.requirements ? esc(x.requirements) : '不限'}</div></td>
+      <td>${esc(x.capacity ?? '—')}</td>
+      <td>${hoursText(x.preset_minutes ?? (Number(x.hours) * 60 || NaN))}</td>
+    </tr>`).join('');
+
+  return `
+    <h2>方案内容</h2>
+    <div class="card">
+      <div><strong>${esc(p.title ?? item.title)}</strong></div>
+      <div class="muted">${esc(fmtLocal(p.start_at))} – ${esc(fmtLocal(p.end_at))}</div>
+      <div>场地：${esc(p.place ?? '—')}${p.place_note ? `（${esc(p.place_note)}）` : ''}</div>
+      <div>参与者名额：${esc(p.participant_capacity ?? '—')}</div>
+      ${item.reviewer ? `<div style="margin-top:8px">${contactBlock(item.reviewer, { label: '一级审核人联系' })}</div>` : ''}
+    </div>
+
+    <h2>活动背景与目的</h2><p>${esc(p.background ?? '—')}</p>
+    <h2>活动内容与形式</h2><p>${esc(p.content ?? '—')}</p>
+    <h2>活动流程</h2>
+    ${stepsBlock(item.processSteps, item.processHints)}
+    <h2>安全与应急</h2><p>${esc(p.safety ?? '—')}</p>
+
+    <h2>劳动岗位</h2>
+    <table>
+      <thead><tr><th>岗位</th><th>职责与要求</th><th>人数</th><th>劳动时</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="4" class="muted">未设置岗位</td></tr>'}</tbody>
+    </table>`;
+}
+
+// ── 申请详情（申请人／审核员） ──────────────────────────────────────────
+async function renderApplicationDetail(id, message = '', isError = false) {
+  let item;
+  try {
+    ({ item } = await api(`/api/applications/${id}`));
+  } catch (err) {
+    app.innerHTML = layout(`<div class="notice error">${esc(err.message)}</div>`, canReviewUser(state.user) ? 'reviews' : 'applications');
+    bindLogout();
+    return;
+  }
+
+  const history = item.history.length
+    ? `<table><thead><tr><th>关卡</th><th>结果</th><th>处理人</th><th>原因</th><th>时间</th></tr></thead><tbody>
+        ${item.history.map((h) => `<tr>
+          <td>${h.stage === 'first' ? '一级' : '学工'}</td>
+          <td>${esc(h.status)}</td>
+          <td>${esc(h.reviewerName ?? '—')}</td>
+          <td>${esc((h.actions[0] && h.actions[0].reason) || '—')}</td>
+          <td>${esc(shortTime(h.decidedAt ?? (h.actions[0] && h.actions[0].at)))}</td>
+        </tr>`).join('')}
+      </tbody></table>`
+    : '<p class="muted">还没有审核记录。</p>';
+
+  // 审核操作区：只有轮到本人处理时才出现
+  const reviewBlock = item.canAct ? `
+    <h2>审核</h2>
+    <div class="card">
+      <label for="reason">原因（打回或终止时必填）</label>
+      <input id="reason" maxlength="200" placeholder="打回请写清要改哪一栏，别只写「不符合要求」">
+      <div class="row" style="margin-top:10px">
+        <button data-act="pass">通过</button>
+        <button class="ghost" data-act="return">打回补正</button>
+        <button class="danger" data-act="terminate">终止</button>
+      </div>
+      <p class="tiny muted">通过只是进入下一关，不等于发布。打回后申请人改完重提，仍回到本关。</p>
+    </div>` : '';
+
+  // 申请人操作区
+  let ownerBlock = '';
+  if (item.isOwner) {
+    const btns = [];
+    if (item.stage === 'approved') {
+      btns.push(`<button id="publish">发布活动</button>`);
+      btns.push(`<button class="ghost" id="revise">再改一次内容</button>`);
+    }
+    if (item.stage === 'published') {
+      btns.push(`<button class="ghost" id="revise">修改时间或地点</button>`);
+      if (item.activity) btns.push(`<a href="#/activities/${item.activity.activityId}"><button class="ghost">查看已发布的活动</button></a>`);
+    }
+    if (item.stage === 'revising') {
+      btns.push(`<a href="#/my/applications/${id}/revision"><button>编辑修改稿</button></a>`);
+      btns.push(`<button class="ghost" id="cancel-revision">放弃修改</button>`);
+    }
+    if (item.canResubmit) btns.push(`<a href="#/my/applications/${id}/edit"><button>补正并重新提交</button></a>`);
+    if (item.canWithdraw) btns.push(`<button class="danger" id="withdraw">撤回申请</button>`);
+    if (item.canRestore) btns.push(`<button id="restore">恢复申请</button>`);
+    if (btns.length) {
+      ownerBlock = `
+        <h2>你可以做什么</h2>
+        <div class="card">
+          <p class="muted">${esc(STAGE_NEXT[item.stage] ?? '')}</p>
+          <div class="row" style="margin-top:10px">${btns.join('')}</div>
+        </div>`;
+    }
+  }
+
+  const revisionNote = item.canRevision
+    ? `<div class="notice">本活动已通过审核，内容已锁定。要改内容需发起「修改」并重新走两级审核，期间活动暂停展示；发布后只改时间或场地则只走一级审核，且须在改期截止前提出。</div>`
+    : '';
+
+  const active = canReviewUser(state.user) && !item.isOwner ? 'reviews' : 'applications';
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${item.isOwner ? backLink('#/my/applications', '我的申请') : backLink('#/reviews', '待我审核')}
+    <h1>${esc(item.title)}</h1>
+    <div class="card">
+      <div class="spread">
+        <span class="badge">${esc(item.stageLabel)}</span>
+        <span class="tiny muted">方案版本 ${esc(item.planVersion ?? '—')} · 更新于 ${shortTime(item.updatedAt)}</span>
+      </div>
+      <div class="tiny muted" style="margin-top:8px">${esc(STAGE_NEXT[item.stage] ?? '')}</div>
+      ${(item.activity?.enrollDeadlineText ?? item.plannedEnrollDeadlineText) ? `
+        <div class="tiny muted" style="margin-top:4px">
+          报名截止：${esc(item.activity?.enrollDeadlineText ?? item.plannedEnrollDeadlineText)}
+          · 改期截止：${esc(item.activity?.reviseDeadlineText ?? item.plannedReviseDeadlineText ?? '—')}
+          <span class="muted">（此后不能再改时间地点，但报名仍开放）</span>
+        </div>` : ''}
+    </div>
+
+    <h2>申请人与沟通</h2>
+    <div class="card">
+      <div>${esc(item.applicant.name ?? '—')}${item.applicant.className ? ` · ${esc(item.applicant.className)}` : ''}</div>
+      ${item.applicant.phone ? `<div class="tiny">联系电话：${esc(item.applicant.phone)}</div>` : ''}
+      ${contactBlock(item.reviewer, { label: '一级审核人联系' })}
+      <div class="tiny muted">需要商量细节，请用企业微信或邮箱联系，站内不做聊天。</div>
+    </div>
+
+    ${planViewHtml(item)}
+
+    ${reviewBlock}
+    ${ownerBlock}
+    ${revisionNote}
+
+    <h2>审核记录</h2>
+    ${history}`, active);
+  bindLogout();
+
+  const reasonEl = document.getElementById('reason');
+  app.querySelectorAll('[data-act]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const action = btn.dataset.act;
+      const reason = reasonEl ? reasonEl.value.trim() : '';
+      try {
+        await api(`/api/applications/${id}/review`, {
+          method: 'POST',
+          body: { action, reason: reason || null, expectedVersion: item.version }
+        });
+        const text = action === 'pass' ? '已通过，流程进入下一关。'
+          : action === 'return' ? '已打回，需申请人补正后重新提交。'
+            : '已终止本次申请。';
+        await renderApplicationDetail(id, text);
+      } catch (err) {
+        await renderApplicationDetail(id, err.message, true);
+      }
+    });
+  });
+
+  const wd = document.getElementById('withdraw');
+  if (wd) {
+    wd.addEventListener('click', () => armConfirm(wd, '再点一次确认撤回', async () => {
+      try {
+        await api(`/api/applications/${id}/withdraw`, {
+          method: 'POST',
+          body: { expectedVersion: item.version }
+        });
+        location.hash = '#/my/applications';
+        await renderMyApplications('申请已撤回。');
+      } catch (err) {
+        await renderApplicationDetail(id, err.message, true);
+      }
+    }));
+  }
+
+  const pub = document.getElementById('publish');
+  if (pub) {
+    pub.addEventListener('click', async () => {
+      pub.disabled = true;
+      try {
+        const r = await api(`/api/applications/${id}/publish`, { method: 'POST' });
+        const warn = (r.warnings ?? []).length ? ` 提示：${r.warnings.join('；')}` : '';
+        await renderApplicationDetail(id, `已发布，学生现在能在活动列表看到它。${warn}`);
+      } catch (err) {
+        await renderApplicationDetail(id, err.message, true);
+      } finally {
+        pub.disabled = false;
+      }
+    });
+  }
+
+  const revise = document.getElementById('revise');
+  if (revise) {
+    revise.addEventListener('click', async () => {
+      revise.disabled = true;
+      try {
+        await api(`/api/applications/${id}/revision/start`, {
+          method: 'POST',
+          body: { expectedVersion: item.version }
+        });
+        location.hash = `#/my/applications/${id}/revision`;
+        await renderRevisionForm(id, '已进入修改。发布后的活动会暂停展示，改完需重新走两级审核。');
+      } catch (err) {
+        await renderApplicationDetail(id, err.message, true);
+      } finally {
+        revise.disabled = false;
+      }
+    });
+  }
+
+  const cancelRev = document.getElementById('cancel-revision');
+  if (cancelRev) {
+    cancelRev.addEventListener('click', () => armConfirm(cancelRev, '再点一次放弃修改', async () => {
+      try {
+        await api(`/api/applications/${id}/revision/cancel`, {
+          method: 'POST',
+          body: { expectedVersion: item.version }
+        });
+        await renderApplicationDetail(id, '已放弃修改，回到修改前的状态。');
+      } catch (err) {
+        await renderApplicationDetail(id, err.message, true);
+      }
+    }));
+  }
+
+  const rs = document.getElementById('restore');
+  if (rs) {
+    rs.addEventListener('click', async () => {
+      try {
+        await api(`/api/applications/${id}/restore`, {
+          method: 'POST',
+          body: { expectedVersion: item.version }
+        });
+        await renderApplicationDetail(id, '已恢复，回到撤回前的状态。');
+      } catch (err) {
+        await renderApplicationDetail(id, err.message, true);
+      }
+    });
+  }
+}
+
+// ── 补正编辑 ────────────────────────────────────────────────────────────
+async function renderResubmitForm(id, message = '', isError = false) {
+  let item;
+  try {
+    ({ item } = await api(`/api/applications/${id}`));
+  } catch (err) {
+    app.innerHTML = layout(`<div class="notice error">${esc(err.message)}</div>`, 'applications');
+    bindLogout();
+    return;
+  }
+
+  if (!item.canResubmit) {
+    app.innerHTML = layout(`
+      <div class="notice error">当前状态是「${esc(item.stageLabel)}」，不需要补正。</div>
+      <p><a href="#/my/applications/${id}">回到申请详情</a></p>`, 'applications');
+    bindLogout();
+    return;
+  }
+
+  let draft = null;
+  try { ({ draft } = await api(`/api/drafts/plan?applicationId=${id}`)); } catch { /* 无草稿 */ }
+
+  // 草稿只在「比当前方案版本更新」时才回填。
+  // 否则旧草稿会盖掉刚提交的版本，负责人看到的劳动时、时间会自己变回去。
+  const draftUsable = !!draft?.payload
+    && (!item.planSubmittedAt || String(draft.updatedAt) > String(item.planSubmittedAt));
+  const draftIgnored = !!draft?.payload && !draftUsable;
+
+  const lastReason = item.history
+    .flatMap((h) => h.actions)
+    .filter((a) => a.action === 'return')
+    .map((a) => a.reason)
+    .filter(Boolean)
+    .pop();
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${backLink(`#/my/applications/${id}`, '申请详情')}
+    <h1>补正：${esc(item.title)}</h1>
+    ${lastReason ? `<div class="notice error">审核意见：${esc(lastReason)}</div>` : ''}
+    <p class="muted">改完提交后，仍回到被打回的那一关，由原审核人继续处理。</p>
+    ${draftUsable ? `<div class="notice">已恢复 ${shortTime(draft.updatedAt)} 保存的修改草稿（晚于当前方案版本）。</div>` : ''}
+    ${draftIgnored ? `<div class="notice">发现 ${shortTime(draft.updatedAt)} 的旧草稿，早于当前方案版本，已忽略，按当前方案打开。</div>` : ''}
+    ${planFormHtml(draftUsable ? draft.payload : (item.payload ?? {}), { showReviewer: false })}`, 'applications');
+  bindLogout();
+
+  const reCtl = bindPlanForm({ applicationId: id });
+
+  document.getElementById('plan-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const badTime = checkSchedule(e.target);
+    if (badTime) { reCtl.showErr(badTime); return; }
+    const btn = document.getElementById('submit-plan');
+    btn.disabled = true;
+    try {
+      await api(`/api/applications/${id}/resubmit`, {
+        method: 'POST',
+        body: { payload: readPlanForm(e.target), expectedVersion: item.version }
+      });
+      await api(`/api/drafts/plan?applicationId=${id}`, { method: 'DELETE' }).catch(() => {});
+      location.hash = '#/my/applications';
+      await renderMyApplications('已重新提交，等待审核。');
+    } catch (err) {
+      await renderResubmitForm(id, err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+// ── 修改稿（已发布只能改时间与地点） ──────────────────────────────────
+async function renderRevisionForm(id, message = '', isError = false) {
+  let item;
+  try {
+    ({ item } = await api(`/api/applications/${id}`));
+  } catch (err) {
+    app.innerHTML = layout(`<div class="notice error">${esc(err.message)}</div>`, 'applications');
+    bindLogout();
+    return;
+  }
+
+  if (item.stage !== 'revising') {
+    app.innerHTML = layout(`
+      ${backLink(`#/my/applications/${id}`, '申请详情')}
+      <div class="notice error">当前状态是「${esc(item.stageLabel)}」，不在修改中。</div>`, 'applications');
+    bindLogout();
+    return;
+  }
+
+  const p = item.payload ?? {};
+  // 有活动行 = 已经对外发布过 → 只能改时间与地点；否则内容也没公开，允许整体改
+  const locked = !!item.activity;
+
+  if (locked) {
+    app.innerHTML = layout(`
+      ${notice(message, isError ? 'error' : '')}
+      ${backLink(`#/my/applications/${id}`, '申请详情')}
+      <h1>修改时间或地点</h1>
+      <div class="notice">活动已发布，岗位与内容不可改。只能调整开始时间、结束时间、场地与场地说明；改完需重新走两级审核，通过后重新发布才生效。</div>
+      <form id="rev-form" class="card">
+        <label for="rplace">活动场地</label>
+        <input id="rplace" maxlength="40" value="${esc(p.place ?? '')}">
+        <label for="rnote">场地说明（选填）</label>
+        <input id="rnote" maxlength="120" value="${esc(p.place_note ?? '')}">
+        <div class="row">
+          <div style="flex:1"><label for="rstart">开始时间</label><input id="rstart" type="datetime-local" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
+          <div style="flex:1"><label for="rend">结束时间</label><input id="rend" type="datetime-local" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
+        </div>
+        <div class="hint" id="rev-hint">时间按北京时间填写；结束必须晚于开始。</div>
+        <div style="margin-top:16px"><button type="submit">提交修改稿</button></div>
+      </form>
+      <h2>当前方案（只读）</h2>
+      ${planViewHtml(item)}`, 'applications');
+    bindLogout();
+
+    const st = document.getElementById('rstart');
+    const en = document.getElementById('rend');
+    const hint = document.getElementById('rev-hint');
+    const upd = () => {
+      if (en && st?.value) en.min = st.value;
+      const bad = st?.value && en?.value && new Date(en.value) <= new Date(st.value);
+      hint.textContent = bad
+        ? `时间有误：结束时间必须晚于开始时间（当前 ${fmtLocal(st.value)} – ${fmtLocal(en.value)}）`
+        : `所选时间：${st?.value ? fmtLocal(st.value) : '—'}${en?.value ? ` – ${fmtLocal(en.value)}` : ''}（北京时间）`;
+      hint.style.color = bad ? 'var(--danger)' : '';
+    };
+    st?.addEventListener('input', upd);
+    en?.addEventListener('input', upd);
+    upd();
+
+    document.getElementById('rev-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const start = document.getElementById('rstart').value;
+      const end = document.getElementById('rend').value;
+      if (!start || !end) { await renderRevisionForm(id, '请填写开始与结束时间', true); return; }
+      if (new Date(start).getTime() < Date.now() - 60_000) { await renderRevisionForm(id, '开始时间不能早于当前时间', true); return; }
+      if (new Date(end).getTime() <= new Date(start).getTime()) { await renderRevisionForm(id, '结束时间必须晚于开始时间', true); return; }
+
+      const btn = e.target.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      try {
+        await api(`/api/applications/${id}/revision/submit`, {
+          method: 'POST',
+          body: {
+            expectedVersion: item.version,
+            payload: {
+              start_at: start,
+              end_at: end,
+              place: document.getElementById('rplace').value.trim(),
+              place_note: document.getElementById('rnote').value.trim() || null
+            }
+          }
+        });
+        location.hash = `#/my/applications/${id}`;
+        await renderApplicationDetail(id, '修改稿已提交，等待两级审核。通过后再点「发布」才生效。');
+      } catch (err) {
+        await renderRevisionForm(id, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return;
+  }
+
+  // 未发布：允许整体修改
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${backLink(`#/my/applications/${id}`, '申请详情')}
+    <h1>修改方案</h1>
+    <p class="muted">活动还没发布，内容可以整体改。提交后重新走两级审核。</p>
+    ${planFormHtml(p, { showReviewer: false })}`, 'applications');
+  bindLogout();
+
+  const ctl = bindPlanForm({ applicationId: id });
+  document.getElementById('plan-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const badTime = checkSchedule(e.target);
+    if (badTime) { ctl.showErr(badTime); return; }
+    const btn = document.getElementById('submit-plan');
+    btn.disabled = true;
+    try {
+      await api(`/api/applications/${id}/revision/submit`, {
+        method: 'POST',
+        body: { expectedVersion: item.version, payload: readPlanForm(e.target) }
+      });
+      location.hash = `#/my/applications/${id}`;
+      await renderApplicationDetail(id, '修改稿已提交，等待两级审核。');
+    } catch (err) {
+      await renderRevisionForm(id, err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+// ── 待我审核 ────────────────────────────────────────────────────────────
+async function renderReviews(message = '', isError = false) {
+  const { items } = await api('/api/reviews/pending');
+  const cards = items.map((it) => `
+    <div class="card">
+      <div class="spread">
+        <h3><a href="#/reviews/${it.application_id}">${esc(it.title)}</a></h3>
+        <span class="badge">${STAGE_TEXT[it.stage] ?? it.stage}</span>
+      </div>
+      <div class="tiny muted">方案版本 ${it.version_no} · 更新于 ${shortTime(it.updated_at)}</div>
+      <p style="margin:8px 0 0"><a href="#/reviews/${it.application_id}">查看方案并处理 →</a></p>
+    </div>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>待我审核</h1>
+    <p class="muted">点开一份申请查看完整方案：背景、内容、流程、岗位与劳动时、申请人联系方式。看完再决定通过、打回或终止。</p>
+    ${cards || '<div class="empty">目前没有待你处理的申请。</div>'}`, 'reviews');
+  bindLogout();
+}
+
+// ── 我的负责：活动列表 ──────────────────────────────────────────────────
+async function renderManageList(message = '', isError = false) {
+  const { items } = await api('/api/manage/activities');
+  const cards = items.map((a) => `
+    <div class="card">
+      <div class="spread">
+        <h3><a href="#/manage/${a.activityId}">${esc(a.title)}</a></h3>
+        <span class="badge ${a.status === 'published' ? 'ok' : 'warn'}">${a.status === 'published' ? '已发布' : a.status === 'suspended' ? '修改中（暂停展示）' : a.status}</span>
+      </div>
+      <div class="muted">${esc(a.timeText)} · ${esc(a.place)}</div>
+      <div class="tiny muted">${a.enrollClosed ? '报名已截止' : `报名截止 ${esc(a.enrollDeadlineText)}`}</div>
+      <div class="row" style="margin-top:8px">
+        <span class="badge">工作人员 待处理 ${a.workerPending} · 已录 ${a.workerAdmitted}</span>
+        <span class="badge">参与者 已录 ${a.participantAdmitted}</span>
+        ${a.preview ? `<span class="badge ${a.preview.status === 'confirmed' ? 'ok' : 'warn'}">${
+          a.preview.status === 'confirmed' ? '名单已公布' : a.preview.status === 'superseded' ? '预览已被新预览取代' : '有未公布的预览'}</span>` : ''}
+      </div>
+    </div>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>我的负责</h1>
+    <p class="muted">这里只列你名下已发布的活动。名单核对与两轮分配都在活动的管理页里。</p>
+    ${cards || '<div class="empty">还没有由你负责的已发布活动。先在「我的申请」提交方案，通过两级审核后发布。</div>'}`, 'manage');
+  bindLogout();
+}
+
+// ── 我的负责：单个活动（名单、资格核对、预览与公布） ──────────────────
+async function renderManageDetail(id, message = '', isError = false) {
+  let item;
+  try {
+    ({ item } = await api(`/api/manage/activities/${id}/enrollments`));
+  } catch (err) {
+    app.innerHTML = layout(`
+      ${backLink('#/manage', '我的负责')}
+      <div class="notice error">${esc(err.message)}</div>`, 'manage');
+    bindLogout();
+    return;
+  }
+
+  const postName = new Map(item.posts.map((p) => [p.id, p.name]));
+  const people = new Map();
+  for (const x of [...item.workers, ...item.participants]) people.set(x.studentId, x);
+
+  const postRows = item.posts.map((p) => `
+    <tr>
+      <td>${esc(p.name)}</td>
+      <td>${hoursText(p.presetMinutes ?? p.preset_minutes)}</td>
+      <td>${p.admitted}/${p.capacity}${p.reserved ? ` <span class="tiny muted">（预留 ${p.reserved}）</span>` : ''}</td>
+      <td>${p.remaining}</td>
+    </tr>`).join('');
+
+  const workerRows = item.workers.map((w) => {
+    const badge = w.status === 'admitted' ? `已录取 · 第 ${w.admitRound ?? '—'} 轮 · ${esc(postName.get(w.admittedPostId) ?? '—')}`
+      : w.status === 'waitlisted' ? `候补第 ${w.queueSeq ?? '—'} 位`
+        : w.status === 'withdrawn' ? '已退出' : '待处理';
+    const elig = w.eligibility === 'ok' ? '<span class="badge ok">符合</span>'
+      : w.eligibility === 'no' ? `<span class="badge danger">不符合</span><div class="tiny muted">${esc(w.eligibilityNote ?? '')}</div>`
+        : '<span class="badge warn">未核对</span>';
+    const canCheck = w.status === 'pending';
+    return `
+      <tr>
+        <td>${esc(w.name)}<div class="tiny muted">${esc(w.studentNo ?? '')}${w.className ? ` · ${esc(w.className)}` : ''}</div></td>
+        <td>${esc(postName.get(w.firstPostId) ?? '—')}${w.secondPostId ? `<div class="tiny muted">第二志愿：${esc(postName.get(w.secondPostId))}</div>` : ''}</td>
+        <td>${elig}</td>
+        <td>${badge}</td>
+        <td>${canCheck ? `
+          <div class="row">
+            <button class="tiny" data-elig="ok" data-id="${w.enrollmentId}" data-ver="${w.version}">符合</button>
+            <input class="tiny" data-note="${w.enrollmentId}" placeholder="不符合的原因（必填）" style="min-width:150px">
+            <button class="ghost tiny" data-elig="no" data-id="${w.enrollmentId}" data-ver="${w.version}">不符合</button>
+          </div>` : '<span class="tiny muted">已处理</span>'}
+        </td>
+      </tr>`;
+  }).join('');
+
+  const participantRows = item.participants.map((p) => `
+    <tr>
+      <td>${esc(p.name)}<div class="tiny muted">${esc(p.studentNo ?? '')}${p.className ? ` · ${esc(p.className)}` : ''}</div></td>
+      <td>${p.status === 'admitted' ? '<span class="badge ok">已录取</span>'
+        : p.status === 'waitlisted' ? `<span class="badge warn">候补第 ${p.queueSeq ?? '—'} 位</span>`
+          : `<span class="badge">${esc(p.status)}</span>`}</td>
+    </tr>`).join('');
+
+  // 预览区
+  let previewBlock;
+  if (!item.preview) {
+    previewBlock = `
+      <p class="muted">先核对工作人员资格，再生成建议名单。生成预览不会改变任何人的录取状态。</p>
+      <button id="gen-preview">生成分配预览</button>`;
+  } else {
+    const pv = item.preview;
+    const snap = pv.snapshot;
+    const rowOf = (a, note = '') => {
+      const p = people.get(a.studentId);
+      return `<tr>
+        <td>${esc(p?.name ?? a.studentId)}<div class="tiny muted">${esc(p?.studentNo ?? '')}</div></td>
+        <td>${esc(postName.get(a.postId) ?? '—')}</td>
+        <td>${note || (a.round ? `第 ${a.round} 轮` : '')}</td>
+      </tr>`;
+    };
+    const assignedRows = snap.assigned.map((a) => rowOf(a)).join('');
+    const waitRows = snap.waitlisted.map((a) => rowOf(a, '候补')).join('');
+    const exclRows = snap.excluded.map((a) => {
+      const p = people.get(a.studentId);
+      return `<tr>
+        <td>${esc(p?.name ?? a.studentId)}</td>
+        <td>${esc(a.reason)}</td>
+      </tr>`;
+    }).join('');
+
+    previewBlock = `
+      <div class="card">
+        <div class="spread">
+          <div>生成于 ${shortTime(pv.generatedAt)}</div>
+          <span class="badge ${pv.status === 'confirmed' ? 'ok' : pv.stale ? 'danger' : 'warn'}">${
+            pv.status === 'confirmed' ? '已公布' : pv.status === 'superseded' ? '已被新预览取代'
+              : pv.stale ? '已失效：报名或资格有变化' : '待公布'}</span>
+        </div>
+        <div class="tiny muted" style="margin-top:6px">
+          候选 ${snap.summary.candidateCount} 人 · 拟录取 ${snap.summary.assignedCount} 人 ·
+          候补 ${snap.summary.waitlistedCount} 人 · 排除 ${snap.summary.excludedCount} 人
+        </div>
+        ${pv.stale ? '<div class="notice">预览生成后有人报名或资格被改，这份名单已不能公布。请重新生成。</div>' : ''}
+        <div class="row" style="margin-top:10px">
+          ${pv.status === 'confirmed' ? '' : `<button id="gen-preview" class="ghost">重新生成预览</button>`}
+          ${pv.status === 'active' && !pv.stale ? `<button id="confirm-preview" data-preview="${pv.previewId}">公布名单</button>` : ''}
+        </div>
+      </div>
+
+      <h3>第一轮与第二轮拟录取</h3>
+      <table><thead><tr><th>学生</th><th>岗位</th><th>轮次</th></tr></thead>
+        <tbody>${assignedRows || '<tr><td colspan="3" class="muted">没有可录取的人</td></tr>'}</tbody></table>
+
+      <h3>候补</h3>
+      <table><thead><tr><th>学生</th><th>岗位</th><th>说明</th></tr></thead>
+        <tbody>${waitRows || '<tr><td colspan="3" class="muted">没有候补</td></tr>'}</tbody></table>
+
+      <h3>未进入名单</h3>
+      <table><thead><tr><th>学生</th><th>原因</th></tr></thead>
+        <tbody>${exclRows || '<tr><td colspan="2" class="muted">没有排除的人</td></tr>'}</tbody></table>
+      <p class="tiny muted">第一轮按第一志愿录满；第二轮用第二志愿补空位。未填报的岗位不会自动分配。</p>`;
+  }
+
+  // 岗位调剂：只能对未录取的候补工作人员发，且必须由学生本人接受
+  const INVITE_STATUS = {
+    pending: ['warn', '待学生确认'], accepted: ['ok', '学生已接受'],
+    declined: ['', '学生已拒绝'], revoked: ['', '已撤销'], expired: ['', '已过期']
+  };
+  // 接口比静态文件旧时（服务进程没重启），item.invitations 会是 undefined。
+  // 这时宁可显示「还没有调剂」，也不该让整页崩掉——崩了的人只会看到一句 JS 报错。
+  const invitations = Array.isArray(item.invitations) ? item.invitations : [];
+  const pendingOf = new Map(invitations.filter((i) => i.status === 'pending')
+    .map((i) => [i.enrollmentId, i]));
+  const candidates = item.workers.filter((w) => w.status === 'waitlisted' && !pendingOf.has(w.enrollmentId));
+  const openPosts = item.posts.filter((p) => !p.postStarted && p.remaining > 0);
+  // 调剂的发起人只有活动负责人；管理员进这个页面是查看，不该有发送入口
+  const isOwnerHere = state.user?.id === item.ownerId;
+
+  const inviteRows = invitations.map((inv) => {
+    const [cls, text] = INVITE_STATUS[inv.status] ?? ['', inv.status];
+    return `
+      <tr>
+        <td>${esc(inv.studentName ?? '—')}<div class="tiny muted">${esc(inv.studentNo ?? '')}</div></td>
+        <td>${esc(inv.postName ?? '—')}</td>
+        <td>${esc(inv.deadlineText)}</td>
+        <td><span class="badge ${cls}">${text}</span></td>
+        <td>${inv.status === 'pending' ? `
+          <div class="row">
+            <input class="tiny" data-revoke-note="${inv.invitationId}" placeholder="撤销原因（必填）" style="min-width:150px">
+            <button class="ghost tiny" data-revoke="${inv.invitationId}">撤销</button>
+          </div>` : '<span class="tiny muted">—</span>'}</td>
+      </tr>`;
+  }).join('');
+
+  const candidateCards = candidates.map((w) => {
+    if (!openPosts.length) {
+      return `<div class="card">
+        <strong>${esc(w.name)}</strong> <span class="tiny muted">${esc(w.studentNo ?? '')} · 候补第 ${w.queueSeq ?? '—'} 位</span>
+        <p class="tiny muted" style="margin:6px 0 0">目前没有还有空位、且尚未开始的岗位可调剂。</p>
+      </div>`;
+    }
+    const opts = openPosts.map((p) => `
+      <option value="${p.id}" data-max="${p.deadlineMaxInput ?? ''}" data-suggest="${p.suggestedDeadlineInput ?? ''}">
+        ${esc(p.name)}（余 ${p.remaining} 个，${esc(hoursText(p.presetMinutes ?? p.preset_minutes))}）
+      </option>`).join('');
+    const first = openPosts[0];
+    return `
+      <div class="card">
+        <div class="spread">
+          <div><strong>${esc(w.name)}</strong>
+            <span class="tiny muted">${esc(w.studentNo ?? '')}${w.className ? ` · ${esc(w.className)}` : ''} · 候补第 ${w.queueSeq ?? '—'} 位</span></div>
+          <div class="tiny muted">第一志愿 ${esc(postName.get(w.firstPostId) ?? '—')}</div>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label class="tiny" style="min-width:210px">调剂到岗位
+            <select data-post="${w.enrollmentId}">${opts}</select>
+          </label>
+          <label class="tiny">答复截止
+            <input type="datetime-local" data-deadline="${w.enrollmentId}"
+              value="${first.suggestedDeadlineInput ?? ''}" max="${first.deadlineMaxInput ?? ''}">
+          </label>
+        </div>
+        <div class="tiny muted" style="margin-top:4px">截止时间不能晚于该岗位工作开始（${esc(first.workStartText ?? '以岗位安排为准')}）。</div>
+        <input data-invite-note="${w.enrollmentId}" placeholder="给学生的说明（选填）" style="margin-top:8px">
+        <div class="row" style="margin-top:8px">
+          <button data-invite="${w.enrollmentId}">提出调剂</button>
+        </div>
+        <p class="tiny muted" style="margin-bottom:0">学生须在「我的岗位调剂」里自己确认，未回应视为未接受。发出后该岗位名额即为他预留，别人看到的剩余数会减一。</p>
+      </div>`;
+  }).join('');
+
+  const inviteBlock = `
+    <p class="muted">正常录取由系统按两轮规则自己完成，不需要你逐个挑人。调剂是例外通道：
+      只在系统无法自动决定时用（候补人明确不能来、岗位与志愿冲突等），且必须学生本人确认，不能代点。</p>
+    ${invitations.length
+    ? `<table><thead><tr><th>学生</th><th>岗位</th><th>答复截止</th><th>状态</th><th>操作</th></tr></thead>
+         <tbody>${inviteRows}</tbody></table>`
+    : '<p class="tiny muted">本活动还没有发出过调剂。</p>'}
+    ${isOwnerHere && candidates.length
+    ? `<h3>可调剂的候补人员</h3>${candidateCards}`
+    : '<p class="tiny muted">目前没有等待调剂的候补工作人员。候补在公布名单时产生；调剂由活动负责人发起。</p>'}`;
+
+  // 异常申报：只有负责人能提交；表单按类型给不同模板，身份由类型决定，不让人自己选
+  let reports = [];
+  try { ({ items: reports } = await api(`/api/manage/activities/${id}/reports`)); } catch { reports = []; }
+  const admittedPeople = [...item.workers, ...item.participants].filter((p) => p.status === 'admitted');
+  const personOptions = admittedPeople.map((p) => {
+    const post = p.admittedPostId ? postName.get(p.admittedPostId) : null;
+    return `<option value="${p.studentId}">${esc(p.name)}（${p.kind === 'worker' ? '工作人员' : '参与者'}${post ? ` · ${esc(post)}` : ''}）</option>`;
+  }).join('');
+
+  const reportForm = isOwnerHere ? `
+    <p class="muted">只有出现异常才填这张单子。正常签到由系统整理后直报管理员，不需要你逐人确认。</p>
+    <div class="card">
+      <label for="rep-type">这是哪种情况</label>
+      <select id="rep-type">
+        ${Object.entries(REPORT_TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}
+      </select>
+      <div id="rep-fields"></div>
+      <label for="rep-narrative">文字说明</label>
+      <textarea id="rep-narrative" rows="4" placeholder="至少十个字，写清谁、什么时候、实际情况是什么。"></textarea>
+      <label for="rep-images">图片佐证（必填，最多 3 张，JPG/PNG，每张不超过 3MB）</label>
+      <input type="file" id="rep-images" accept="image/png,image/jpeg" multiple>
+      <div class="tiny muted" id="rep-file-hint"></div>
+      <div class="row" style="margin-top:10px;align-items:center">
+        <button id="rep-submit">提交申报</button>
+        <span class="tiny muted" id="rep-save-hint">填的内容自动保存；图片要等提交时再选。</span>
+      </div>
+    </div>`
+    : '<p class="muted">异常申报由活动负责人提交，管理员只负责核实。这里可以查看本活动已有的申报。</p>';
+
+  const reportsBlock = `
+    ${reportForm}
+    ${reports.length
+    ? `<h3>已提交的申报</h3>${reports.map((r) => reportCard(r)).join('')}`
+    : '<p class="tiny muted">这个活动还没有提交过异常申报。</p>'}`;
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${backLink('#/manage', '我的负责')}
+    <h1>${esc(item.title)}</h1>
+    <div class="card">
+      <div><strong>${esc(item.timeText)}</strong> · ${esc(item.place)}</div>
+      <div class="tiny muted" style="margin-top:4px">${item.enrollClosed ? '报名已截止' : `报名截止 ${esc(item.enrollDeadlineText)}`}</div>
+      <div class="row" style="margin-top:8px">
+        <span class="badge">工作人员 待处理 ${item.workers.filter((w) => w.status === 'pending').length}</span>
+        <span class="badge">参与者已录 ${item.participants.filter((p) => p.status === 'admitted').length}</span>
+      </div>
+    </div>
+
+    <h2>岗位名额</h2>
+    <table><thead><tr><th>岗位</th><th>劳动时</th><th>已录/名额</th><th>剩余</th></tr></thead>
+      <tbody>${postRows || '<tr><td colspan="4" class="muted">无岗位</td></tr>'}</tbody></table>
+
+    <h2>工作人员报名与资格核对</h2>
+    <p class="muted">只有「符合」的人进入分配预览。不符合必须写原因，学生会看到。</p>
+    <table><thead><tr><th>学生</th><th>志愿</th><th>资格</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>${workerRows || '<tr><td colspan="5" class="muted">还没有工作人员报名</td></tr>'}</tbody></table>
+
+    <h2>参与者报名</h2>
+    <table><thead><tr><th>学生</th><th>状态</th></tr></thead>
+      <tbody>${participantRows || '<tr><td colspan="2" class="muted">还没有参与者报名</td></tr>'}</tbody></table>
+    <p class="tiny muted">参与者按报名顺序录取，不需要核对资格，也不参与两轮分配；参与劳动不自动计劳动时，如需计入由你在下方「异常申报」里提交。</p>
+
+    <h2>两轮分配与公布</h2>
+    ${previewBlock}
+
+    <h2>岗位调剂</h2>
+    ${inviteBlock}
+
+    <h2>现场签到</h2>
+    <div class="card" id="checkin-zone">
+      <p class="muted">学生用手机扫下面的二维码签到／签退。二维码每 60 秒自动换一张，防止截图转发代签。</p>
+      <div id="checkin-qr"><span class="tiny muted">正在生成二维码…</span></div>
+      <div class="row" style="margin-top:8px;align-items:center">
+        <button class="ghost tiny" id="checkin-refresh">立即刷新</button>
+        <span class="tiny muted" id="checkin-countdown"></span>
+      </div>
+      <p class="tiny muted" style="margin-bottom:0">签到窗口：活动开始前 60 分钟到活动结束；签退可延后到活动结束后 30 分钟。
+        参与者签到不自动计劳动时，计劳动时仍走异常申报或参与记录批准。</p>
+    </div>
+
+    <h2>签到表导入</h2>
+    <div class="card">
+      <p class="muted">有扫码设备的场次不用填这里，设备会把签到直接送进来。没有设备的场次，把纸质签到表录成三列：
+        学号、类型（签到／签退）、时间。时间可以只写 <code>08:55</code>，日期自动取活动当天。</p>
+      <p class="tiny muted" style="margin-top:0">当前已收到 ${item.attendance?.events ?? 0} 条签到记录，涉及 ${item.attendance?.people ?? 0} 人。
+        导入只记录事实，「这个岗位算多少劳动时」仍由管理员在参与记录里确认。</p>
+      <input type="file" id="att-file" accept=".csv,text/csv">
+      <label for="att-text" style="margin-top:10px">或直接粘贴（含表头也可）</label>
+      <textarea id="att-text" rows="6" placeholder="学号,类型,时间&#10;20240003,签到,08:55&#10;20240003,签退,12:00"></textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost" id="att-preview">先看会导入什么</button>
+        <button id="att-import">导入签到表</button>
+      </div>
+      <div id="att-result" style="margin-top:12px"></div>
+      <p class="tiny muted" style="margin-bottom:0">整份一起校验：只要有一行不合格，整份都不导入。
+        漏掉一行就等于一个人少算劳动时，而他自己不会知道被漏了。</p>
+    </div>
+
+    <h2>异常申报</h2>
+    ${reportsBlock}
+  `, 'manage');
+  bindLogout();
+
+  // ── 现场签到二维码：60 秒一档，自动刷新 ──
+  const qrZone = document.getElementById('checkin-zone');
+  if (qrZone) {
+    const qrBox = document.getElementById('checkin-qr');
+    const qrBtn = document.getElementById('checkin-refresh');
+    const qrCount = document.getElementById('checkin-countdown');
+    let qrTimer = null;
+    let qrTick = 0;
+    const qrUrl = `${location.origin}`;
+
+    async function loadQr() {
+      if (qrTimer) clearInterval(qrTimer);
+      try {
+        const t = await api(`/api/manage/activities/${id}/checkin/ticket?origin=${encodeURIComponent(location.origin)}`);
+        // 二维码 SVG 由服务端 qrcode-generator 生成，内容是自生成路径、不含用户输入，安全
+        qrBox.innerHTML = t.svg;
+        qrBox.querySelector('svg')?.setAttribute('width', '220');
+        qrBox.querySelector('svg')?.setAttribute('height', '220');
+        qrTick = Math.max(1, t.validSeconds || 60);
+        if (qrCount) qrCount.textContent = `${qrTick} 秒后自动刷新`;
+        if (qrTimer) clearInterval(qrTimer);
+        qrTimer = setInterval(() => {
+          qrTick -= 1;
+          if (qrCount) qrCount.textContent = `${qrTick} 秒后自动刷新`;
+          if (qrTick <= 0) loadQr();
+        }, 1000);
+      } catch (err) {
+        qrBox.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+      }
+    }
+    loadQr();
+    if (qrBtn) qrBtn.addEventListener('click', loadQr);
+  }
+
+  app.querySelectorAll('[data-elig]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const enrollmentId = Number(btn.dataset.id);
+      const eligibility = btn.dataset.elig;
+      const noteEl = app.querySelector(`[data-note="${enrollmentId}"]`);
+      const note = noteEl ? noteEl.value.trim() : '';
+      if (eligibility === 'no' && !note) { await renderManageDetail(id, '不符合必须写原因，学生要看到理由。', true); return; }
+      try {
+        await api(`/api/enrollments/${enrollmentId}/eligibility`, {
+          method: 'POST',
+          body: { eligibility, note: note || null, expectedVersion: Number(btn.dataset.ver) }
+        });
+        await renderManageDetail(id, eligibility === 'ok' ? '已标记为符合。' : '已标记为不符合，学生能看到原因。');
+      } catch (err) {
+        await renderManageDetail(id, err.message, true);
+      }
+    });
+  });
+
+  const gen = document.getElementById('gen-preview');
+  if (gen) {
+    gen.addEventListener('click', async () => {
+      gen.disabled = true;
+      try {
+        const r = await api(`/api/manage/activities/${id}/preview`, { method: 'POST' });
+        await renderManageDetail(id, `预览已生成：拟录取 ${r.summary.assignedCount} 人，候补 ${r.summary.waitlistedCount} 人。确认无误再公布。`);
+      } catch (err) {
+        await renderManageDetail(id, err.message, true);
+      } finally {
+        gen.disabled = false;
+      }
+    });
+  }
+
+  const conf = document.getElementById('confirm-preview');
+  if (conf) {
+    conf.addEventListener('click', () => armConfirm(conf, '再点一次公布', async () => {
+      try {
+        const r = await api(`/api/manage/activities/${id}/preview/${conf.dataset.preview}/confirm`, { method: 'POST' });
+        await renderManageDetail(id, `名单已公布：录取 ${r.assignedCount ?? ''} 人，候补 ${r.waitlistedCount ?? ''} 人。学生端状态已更新。`);
+      } catch (err) {
+        await renderManageDetail(id, err.message, true);
+      }
+    }));
+  }
+
+  // 岗位调剂：换岗位时截止上限与建议值跟着换，避免填到该岗位开工之后
+  app.querySelectorAll('[data-post]').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      const enrollmentId = sel.dataset.post;
+      const dl = app.querySelector(`[data-deadline="${enrollmentId}"]`);
+      const opt = sel.selectedOptions[0];
+      if (!dl || !opt) return;
+      dl.max = opt.dataset.max ?? '';
+      dl.value = opt.dataset.suggest ?? dl.value;
+    });
+  });
+
+  app.querySelectorAll('[data-invite]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const enrollmentId = Number(btn.dataset.invite);
+      const sel = app.querySelector(`[data-post="${enrollmentId}"]`);
+      const dl = app.querySelector(`[data-deadline="${enrollmentId}"]`);
+      const noteEl = app.querySelector(`[data-invite-note="${enrollmentId}"]`);
+      const deadline = dl?.value;
+      if (!sel || !deadline) {
+        await renderManageDetail(id, '请选择岗位并填写答复截止时间。', true);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await api(`/api/manage/activities/${id}/invitations`, {
+          method: 'POST',
+          body: {
+            enrollmentId,
+            postId: Number(sel.value),
+            deadline,
+            note: noteEl?.value.trim() || null
+          }
+        });
+        await renderManageDetail(id, '调剂已发出。学生在「我的岗位调剂」确认后才算录取，未回应视为未接受。');
+      } catch (err) {
+        await renderManageDetail(id, err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  app.querySelectorAll('[data-revoke]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const invitationId = Number(btn.dataset.revoke);
+      const noteEl = app.querySelector(`[data-revoke-note="${invitationId}"]`);
+      const reason = noteEl?.value.trim();
+      if (!reason) {
+        await renderManageDetail(id, '撤销调剂必须写原因，学生要看到理由。', true);
+        return;
+      }
+      try {
+        await api(`/api/invitations/${invitationId}/revoke`, { method: 'POST', body: { reason } });
+        await renderManageDetail(id, '调剂已撤销。该岗位预留已释放，学生回到原候补顺位。');
+      } catch (err) {
+        await renderManageDetail(id, err.message, true);
+      }
+    });
+  });
+
+  // ── 异常申报：按类型出模板、自动保存草稿、按类型组装 people ──
+  const repFields = document.getElementById('rep-fields');
+  if (repFields) {
+    const typeSel = document.getElementById('rep-type');
+    const narrativeEl = document.getElementById('rep-narrative');
+    const fileEl = document.getElementById('rep-images');
+    const saveHint = document.getElementById('rep-save-hint');
+    const draft = { type: 'missed_checkin', narrative: '', personId: '', peopleIds: [], periodStart: '', periodEnd: '', absentId: '', sub: null, proposedHours: '' };
+
+    // 每种类型问不同的问题：漏签只问一个人，加班问人和时段，顶替要问两个不同的人
+    const fieldsHtmlCore = (type) => {
+      if (type === 'overtime') {
+        return `
+          <label for="rep-people">涉及的人（可多选，按住 Ctrl 或 Shift）</label>
+          <select id="rep-people" multiple size="6">${personOptions}</select>
+          <div class="row" style="margin-top:10px">
+            <label class="tiny">实际开始<input type="datetime-local" id="rep-ps" value="${draft.periodStart}"></label>
+            <label class="tiny">实际结束<input type="datetime-local" id="rep-pe" value="${draft.periodEnd}"></label>
+          </div>`;
+      }
+      if (type === 'substitute') {
+        return `
+          <label for="rep-absent">没来的人（缺勤）</label>
+          <select id="rep-absent"><option value="">请选择</option>${personOptions}</select>
+          <label for="rep-sub-no">实际顶上的人（按学号查，可在名单外）</label>
+          <div class="row">
+            <input id="rep-sub-no" inputmode="numeric" placeholder="八位学号" style="max-width:220px">
+            <button class="ghost" id="rep-lookup" type="button">查一下</button>
+          </div>
+          <div class="tiny muted" id="rep-sub-info">${draft.sub ? `已选：${draft.sub.name}（${draft.sub.studentNo}）` : '查到之后才能提交'}</div>`;
+      }
+      return `
+        <label for="rep-person">涉及的人</label>
+        <select id="rep-person"><option value="">请选择</option>${personOptions}</select>`;
+    };
+
+    // 每种类型都多问一句：这次给多少劳动时。
+    // 参与者没有岗位预设值，只能靠负责人在这里给出；留空则系统不替他定数。
+    const fieldsHtml = (type) => `${fieldsHtmlCore(type)}
+      <label for="rep-hours">这次给多少劳动时（小时）</label>
+      <input id="rep-hours" type="number" min="0" max="24" step="0.5" value="${draft.proposedHours ?? ''}" placeholder="如 1.5（0.5 的倍数）">
+      <div class="tiny muted">参与者没有岗位预设值，只能靠这里给；工作人员不填就沿用岗位预设。留空的话，管理员只能认可事实、无法记录劳动时。</div>`;
+
+    const renderFields = () => {
+      repFields.innerHTML = fieldsHtml(draft.type);
+      if (draft.type === 'overtime') {
+        const sel = document.getElementById('rep-people');
+        [...sel.options].forEach((o) => { o.selected = draft.peopleIds.includes(Number(o.value)); });
+      }
+      if (draft.type === 'substitute') {
+        const a = document.getElementById('rep-absent');
+        if (a) a.value = draft.absentId || '';
+        bindLookup();
+      }
+      if (draft.type !== 'overtime' && draft.type !== 'substitute') {
+        const el = document.getElementById('rep-person');
+        if (el) el.value = draft.personId || '';
+      }
+      // 换模板后重新挂一次输入监听，否则新出来的控件不会被保存
+      repFields.querySelectorAll('select, input').forEach((el) => {
+        el.addEventListener('change', () => { collect(); scheduleSave(); });
+      });
+    };
+
+    const bindLookup = () => {
+      const btn = document.getElementById('rep-lookup');
+      if (!btn) return;
+      btn.addEventListener('click', async () => {
+        const no = document.getElementById('rep-sub-no').value.trim();
+        const info = document.getElementById('rep-sub-info');
+        try {
+          const r = await api(`/api/students/lookup?studentNo=${encodeURIComponent(no)}`);
+          draft.sub = { studentId: r.studentId, name: r.name, studentNo: r.studentNo };
+          if (info) info.textContent = `已选：${r.name}（${r.studentNo}${r.className ? ` · ${r.className}` : ''}）`;
+          scheduleSave();
+        } catch (err) {
+          draft.sub = null;
+          if (info) info.textContent = err.message;
+        }
+      });
+    };
+
+    const collect = () => {
+      draft.type = typeSel.value;
+      draft.narrative = narrativeEl ? narrativeEl.value : '';
+      draft.proposedHours = document.getElementById('rep-hours')?.value ?? '';
+      if (draft.type === 'overtime') {
+        const sel = document.getElementById('rep-people');
+        draft.peopleIds = sel ? [...sel.selectedOptions].map((o) => Number(o.value)) : [];
+        draft.periodStart = document.getElementById('rep-ps')?.value ?? '';
+        draft.periodEnd = document.getElementById('rep-pe')?.value ?? '';
+      } else if (draft.type === 'substitute') {
+        draft.absentId = document.getElementById('rep-absent')?.value ?? '';
+      } else {
+        draft.personId = document.getElementById('rep-person')?.value ?? '';
+      }
+      return draft;
+    };
+
+    let timer = null;
+    const scheduleSave = () => {
+      if (saveHint) saveHint.textContent = '正在保存…';
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        try {
+          await api('/api/drafts/report', { method: 'PUT', body: { activityId: id, payload: collect() } });
+          if (saveHint) saveHint.textContent = `已自动保存 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
+        } catch {
+          if (saveHint) saveHint.textContent = '草稿没保存上（不影响提交，提交前请核对内容）';
+        }
+      }, 800);
+    };
+
+    // 载入上次的草稿：刷新、关页面、去核对名单再回来，填过的字都还在
+    try {
+      const r = await api(`/api/drafts/report?activityId=${id}`);
+      if (r.draft?.payload) {
+        Object.assign(draft, r.draft.payload);
+        if (typeSel) typeSel.value = draft.type;
+        if (narrativeEl) narrativeEl.value = draft.narrative ?? '';
+        if (saveHint) saveHint.textContent = `已恢复上次填写的内容（${shortTime(r.draft.updatedAt)}）`;
+      }
+    } catch { /* 没有草稿或读失败，都按空白表单开始 */ }
+
+    if (typeSel) {
+      typeSel.addEventListener('change', () => { collect(); renderFields(); scheduleSave(); });
+    }
+    if (narrativeEl) narrativeEl.addEventListener('input', scheduleSave);
+    renderFields();
+
+    if (fileEl) {
+      fileEl.addEventListener('change', () => {
+        const hint = document.getElementById('rep-file-hint');
+        const picked = [...(fileEl.files ?? [])];
+        const big = picked.filter((f) => f.size > 3 * 1024 * 1024);
+        if (hint) {
+          hint.textContent = picked.length === 0 ? ''
+            : `已选 ${picked.length} 张：${picked.map((f) => `${f.name}（${(f.size / 1024).toFixed(0)}KB）`).join('、')}${
+              picked.length > 3 ? ' · 超过 3 张，请只留 3 张' : ''}${big.length ? ' · 有图片超过 3MB' : ''}`;
+        }
+      });
+    }
+
+    const repBtn = document.getElementById('rep-submit');
+    if (repBtn) {
+      repBtn.addEventListener('click', async () => {
+        const d = collect();
+        let people = [];
+        if (d.type === 'overtime') {
+          people = d.peopleIds.map((studentId) => ({ studentId, role: 'actual' }));
+        } else if (d.type === 'substitute') {
+          if (!d.absentId) { await renderManageDetail(id, '顶替要指出谁没来。', true); return; }
+          if (!d.sub) { await renderManageDetail(id, '顶替人要先按学号查出来。', true); return; }
+          if (Number(d.absentId) === d.sub.studentId) { await renderManageDetail(id, '没来的人和顶上的人不能是同一个。', true); return; }
+          people = [
+            { studentId: Number(d.absentId), role: 'absent' },
+            { studentId: d.sub.studentId, role: 'actual' }
+          ];
+        } else {
+          if (!d.personId) { await renderManageDetail(id, '先选这份申报涉及的人。', true); return; }
+          people = [{ studentId: Number(d.personId), role: 'actual' }];
+        }
+
+        // 建议劳动时：参与者没有岗位预设值，只能在这里由负责人给出来
+        const rawHours = String(d.proposedHours ?? '').trim();
+        let proposedMinutes = null;
+        if (rawHours !== '') {
+          const h = Number(rawHours);
+          if (!Number.isFinite(h) || h < 0 || h > 24) { await renderManageDetail(id, '建议劳动时要填 0–24 之间的数字（小时）。', true); return; }
+          proposedMinutes = Math.round(h * 60);
+          if (proposedMinutes % 30 !== 0) { await renderManageDetail(id, '劳动时以 0.5 小时为单位，请按 0.5 的倍数填。', true); return; }
+        }
+        if (proposedMinutes !== null) {
+          people = people.map((p) => (p.role === 'actual' ? { ...p, proposedMinutes } : p));
+        }
+
+        const files = [...(fileEl?.files ?? [])];
+        if (files.length === 0) { await renderManageDetail(id, '异常申报必须附图片佐证。', true); return; }
+        if (files.length > 3) { await renderManageDetail(id, '最多 3 张图片。', true); return; }
+
+        repBtn.disabled = true;
+        try {
+          const images = [];
+          for (const f of files) images.push({ name: f.name, mime: f.type, base64: await fileToBase64(f) });
+          const body = { type: d.type, narrative: d.narrative.trim(), people, images };
+          if (d.type === 'overtime') { body.periodStart = d.periodStart; body.periodEnd = d.periodEnd; }
+          await api(`/api/manage/activities/${id}/reports`, { method: 'POST', body });
+          // 提交成功才清草稿：失败时留着，免得白填
+          try { await api(`/api/drafts/report?activityId=${id}`, { method: 'DELETE' }); } catch { /* 清不掉也不影响 */ }
+          await renderManageDetail(id, '申报已提交，等管理员核实。图片会在审核通过一小时后自动删除。');
+        } catch (err) {
+          await renderManageDetail(id, err.message, true);
+        } finally {
+          repBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  // ── 签到表导入：整份校验，任何一行不合格整份不导 ──
+  const attFile = document.getElementById('att-file');
+  const attText = document.getElementById('att-text');
+  const attBox = document.getElementById('att-result');
+
+  if (attFile && attText) {
+    attFile.addEventListener('change', async () => {
+      const f = attFile.files?.[0];
+      if (!f) return;
+      try {
+        const { text, encoding } = await readCsvFile(f);
+        attText.value = text;
+        if (attBox) {
+          attBox.innerHTML = `<div class="tiny muted">已读入 ${esc(f.name)}，按 ${encoding} 解码，${text.split('\n').filter((l) => l.trim()).length} 行。</div>`;
+        }
+      } catch (err) {
+        if (attBox) attBox.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+      }
+    });
+  }
+
+  const showAtt = (r) => {
+    if (!attBox) return;
+    if (r.errors?.length) {
+      attBox.innerHTML = `
+        <div class="notice error">有 ${r.errors.length} 处不合格，整份没有导入。改完再导。</div>
+        <table><thead><tr><th>行号</th><th>学号</th><th>原因</th></tr></thead>
+          <tbody>${r.errors.map((e) => `<tr><td>${e.line}</td><td>${esc(e.studentNo || '—')}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table>`;
+      return;
+    }
+    if (r.dryRun) {
+      attBox.innerHTML = `<div class="notice">预览：${r.total} 行，签到 ${r.checkIn} 条、签退 ${r.checkOut} 条，涉及 ${r.people} 人。确认无误再点「导入签到表」。</div>`;
+      return;
+    }
+    attBox.innerHTML = `<div class="notice">
+      已导入 ${r.accepted} 条（重复 ${r.duplicated} 条已忽略）。
+      ${r.note ? `<br><span class="tiny">${esc(r.note)}</span>` : ''}
+    </div>`;
+  };
+
+  const postAtt = async (dryRun) => {
+    const text = attText?.value ?? '';
+    if (!text.trim()) { if (attBox) attBox.innerHTML = '<div class="notice error">先选文件或粘贴内容。</div>'; return; }
+    try {
+      const r = await api(`/api/manage/activities/${id}/attendance/import`, {
+        method: 'POST', body: { text, dryRun }
+      });
+      if (!dryRun && r.imported) {
+        // 导入成功要整页重画：上面的「已收到 X 条」得跟着变
+        await renderManageDetail(id, `签到表已导入：${r.accepted} 条（重复 ${r.duplicated} 条忽略）。${r.note ?? ''}`);
+        return;
+      }
+      showAtt(r);
+    } catch (err) {
+      if (attBox) attBox.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+    }
+  };
+
+  const attPrev = document.getElementById('att-preview');
+  if (attPrev) attPrev.addEventListener('click', () => postAtt(true));
+
+  const attBtn = document.getElementById('att-import');
+  if (attBtn) attBtn.addEventListener('click', () => armConfirm(attBtn, '再点一次导入', () => postAtt(false)));
+}
+
+// ── 管理台 ──────────────────────────────────────────────────────────────
+async function renderAdmin(message = '', isError = false) {
+  let data;
+  try {
+    data = await api('/api/admin/overview');
+  } catch (err) {
+    app.innerHTML = layout(`<div class="notice error">${esc(err.message)}</div>`, 'admin');
+    bindLogout();
+    return;
+  }
+
+  const stat = (label, value) => `
+    <div class="card" style="flex:1;min-width:130px">
+      <div class="muted tiny">${label}</div>
+      <div style="font-size:22px"><strong>${value}</strong></div>
+    </div>`;
+
+  let pendingReports = [];
+  try { ({ items: pendingReports } = await api('/api/admin/reports?status=pending')); } catch { pendingReports = []; }
+
+  let endedActivities = [];
+  let pendingRecords = [];
+  try {
+    ({ items: endedActivities } = await api('/api/admin/records/activities'));
+    ({ items: pendingRecords } = await api('/api/admin/records?status=submitted'));
+  } catch { /* 读不到就显示空，不阻断整页 */ }
+
+  let ingest = { batches: [], unmapped: 0, conflicts: 0 };
+  try {
+    ingest = await api('/api/admin/ingest/status');
+  } catch { /* 同上 */ }
+
+  let rules = [];
+  try { ({ items: rules } = await api('/api/admin/rules')); } catch { rules = []; }
+
+  const ruleRow = (r) => {
+    const input = r.type === 'boolean'
+      ? `<select data-rule-input="${esc(r.key)}" style="max-width:110px">
+           <option value="true" ${r.value === true ? 'selected' : ''}>开</option>
+           <option value="false" ${r.value === false ? 'selected' : ''}>关</option>
+         </select>`
+      : r.type === 'number'
+        ? `<input data-rule-input="${esc(r.key)}" type="number" step="any" value="${r.value ?? ''}" style="max-width:120px">`
+        : `<input data-rule-input="${esc(r.key)}" value="${esc(r.value ?? '')}" placeholder="未设定" style="max-width:260px">`;
+    const statusCls = r.status === 'confirmed' ? 'ok' : r.status === 'unconfirmed' ? 'warn' : '';
+    return `
+      <tr>
+        <td>
+          <strong>${esc(r.label)}</strong>
+          ${r.used ? '' : '<span class="badge warn" style="margin-left:6px">未接入</span>'}
+          <div class="tiny muted">${esc(r.hint || '')}</div>
+          ${r.source ? `<div class="tiny muted">依据：${esc(r.source)}</div>` : ''}
+          ${r.note ? `<div class="tiny muted">${esc(r.note)}</div>` : ''}
+        </td>
+        <td>${input}</td>
+        <td><span class="badge ${statusCls}">${esc(r.statusText)}</span></td>
+        <td>
+          <button class="ghost tiny" data-rule-save="${esc(r.key)}">保存</button>
+          <button class="ghost tiny" data-rule-reset="${esc(r.key)}">恢复默认</button>
+        </td>
+      </tr>`;
+  };
+
+  const rulesBlock = `
+    <p class="muted">这些是「学校改口只改配置」的那批参数。改完立刻生效，不用重启。
+      标了<strong>未接入</strong>的规则目前没有代码在读，改了不会改变系统行为——列出来是为了不让它假装能改。</p>
+    ${rules.length ? '' : '<div class="notice error">规则列表读不到，先刷新一次。</div>'}
+    <div class="card" style="overflow-x:auto">
+      <table>
+        <thead><tr><th>规则</th><th>当前值</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>${rules.map(ruleRow).join('')}</tbody>
+      </table>
+      <p class="tiny muted" style="margin-bottom:0">「已确认」表示有依据并已被人核对过；「产品默认」是我们定的值，学校可以改；「待确认」是还没定，值为空。</p>
+    </div>`;
+
+  const ingestBatchRows = ingest.batches.map((b) => `
+    <tr>
+      <td>${esc(b.receivedAtText)}</td>
+      <td>${esc(b.source)}</td>
+      <td>${b.total}</td>
+      <td>${b.accepted}</td>
+      <td>${b.duplicated}</td>
+      <td>${b.stale}</td>
+      <td>${b.rejected}</td>
+      <td>${b.conflicted ? `<span class="badge warn">${b.conflicted}</span>` : 0}</td>
+    </tr>`).join('');
+
+  const ingestBlock = `
+    <p class="muted">签到事实通过两条路进来：现场扫码（学生手机签）、签到表导入（纸质表录成三列）。
+      收到不等于认定：这里只收事实，要不要算劳动时仍走下面「参与记录与批准」。</p>
+    <div class="card">
+      <h3>最近签到批次</h3>
+      ${ingest.batches.length
+    ? `<table><thead><tr><th>收到时间</th><th>来源</th><th>总数</th><th>收下</th><th>重复</th><th>旧版本</th><th>拒收</th><th>冲突</th></tr></thead>
+         <tbody>${ingestBatchRows}</tbody></table>`
+    : '<p class="tiny muted">还没有收到过签到数据。</p>'}
+      <div class="row" style="margin-top:10px">
+        <span class="tiny">尚未匹配到学生的记录：<strong>${ingest.unmapped}</strong> 条</span>
+        <span class="tiny">同版本内容冲突：<strong>${ingest.conflicts}</strong> 条</span>
+        ${ingest.unmapped > 0 ? '<button class="ghost tiny" id="ingest-remap">按现有名册再匹配一次</button>' : ''}
+      </div>
+      <p class="tiny muted" style="margin-bottom:0">学号对不上的记录不会丢，原样留着；学生补进名册后点上面这个按钮就能归位。</p>
+    </div>`;
+
+  const recordRows = pendingRecords.map((r) => `
+    <tr>
+      <td><input type="checkbox" data-record="${r.participationId}" style="width:auto"></td>
+      <td>${esc(r.name)}<div class="tiny muted">${esc(r.studentNo ?? '')}${r.className ? ` · ${esc(r.className)}` : ''}</div></td>
+      <td>${esc(r.activityTitle)}<div class="tiny muted">${esc(r.postName ?? '—')} · ${esc(r.occurredOn)}</div></td>
+      <td>${hoursText(r.suggestedMinutes)}${r.abnormal ? `<div class="tiny muted">${esc(r.abnormalNote ?? '异常')}</div>` : ''}</td>
+    </tr>`).join('');
+
+  const exportBlock = `
+    <p class="muted">只导出已正式记录的条目（批准过的），待审、退回不在内。范围可以任意组合，都不选就是全校。</p>
+    <div class="card">
+      <div class="row">
+        <label class="tiny">学年<input id="ex-year" placeholder="如 2026-2027" style="max-width:150px"></label>
+        <label class="tiny">班级<input id="ex-class" placeholder="留空=全部" style="max-width:150px"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="tiny">活动
+          <select id="ex-activity" style="min-width:220px">
+            <option value="">全部活动</option>
+            ${endedActivities.map((a) => `<option value="${a.activityId}">${esc(a.title)}（${esc(a.endText)}）</option>`).join('')}
+          </select>
+        </label>
+        <label class="tiny">来源
+          <select id="ex-source" style="min-width:150px">
+            <option value="">全部来源</option>
+            <option value="activity">活动</option>
+            <option value="cafe">咖啡厅</option>
+            <option value="venue">场馆</option>
+            <option value="school_batch">学校统一发放</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button id="ex-xlsx">导出 Excel（一份文件，两张表）</button>
+        <button id="ex-summary" class="ghost">导出汇总（CSV）</button>
+        <button id="ex-detail" class="ghost">导出明细（CSV）</button>
+      </div>
+      <p class="tiny muted" style="margin-bottom:0">Excel 版把汇总与明细放进同一个文件的两张表，交上去只需发一个附件；
+        CSV 带 BOM，Excel 直接打开不乱码，但一个 CSV 只能是一张表，所以分两次导。</p>
+    </div>`;
+
+  const recordsBlock = `
+    <p class="muted">活动结束后生成草案：每人一行，建议值＝岗位预设劳动时。缺席按已认可的异常申报记 0。
+      批准后才写入正式记录，学生端才看得到。</p>
+    <div class="card">
+      <div class="row">
+        <select id="rec-activity" style="min-width:280px">
+          ${endedActivities.length
+    ? endedActivities.map((a) => `<option value="${a.activityId}">${esc(a.title)}（${esc(a.endText)}）</option>`).join('')
+    : '<option value="">没有已结束的活动</option>'}
+        </select>
+        <button id="rec-generate" ${endedActivities.length ? '' : 'disabled'}>生成记录草案</button>
+      </div>
+      <p class="tiny muted" style="margin:6px 0 0">只生成工作人员的记录。参与者不自动获得劳动时——要拿只能由负责人在活动页提交异常申报，管理员核实后记录。</p>
+    </div>
+    ${pendingRecords.length ? `
+      <table><thead><tr><th></th><th>学生</th><th>活动 / 岗位</th><th>建议值</th></tr></thead>
+        <tbody>${recordRows}</tbody></table>
+      <div class="row" style="margin-top:10px">
+        <button id="rec-approve">批准勾选的记录</button>
+        <span class="tiny muted">批准即写入正式记录，之后学生端「我的劳动时」可见。</span>
+      </div>`
+    : '<p class="tiny muted">没有待批准的记录。</p>'}`;
+  const pendingCards = pendingReports.map((r) => `
+    <div class="card">
+      <div class="spread">
+        <div><strong>${esc(r.typeText)}</strong>
+          <span class="tiny muted">${esc(r.activityTitle ?? '')}</span></div>
+        <span class="badge warn">待核实</span>
+      </div>
+      <div class="tiny muted">涉及 ${r.people.map((p) => esc(p.name)).join('、')} · ${esc(r.submittedByName ?? '')} 提交于 ${shortTime(r.submittedAt)}</div>
+      <p style="margin:8px 0 0"><a href="#/admin/reports/${r.reportId}">查看说明与图片并处理 →</a></p>
+    </div>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>管理台</h1>
+    <div class="row" style="align-items:stretch">
+      ${stat('在用账号', data.activeUsers)}
+      ${stat('学生', data.students)}
+      ${stat('审核人员', data.reviewers)}
+    </div>
+    <div class="row" style="align-items:stretch">
+      ${stat('活动总数', data.activitiesTotal)}
+      ${stat('已发布', data.activitiesPublished)}
+      ${stat('待审核节点', data.pendingReviews)}
+    </div>
+    <div class="row" style="align-items:stretch">
+      ${stat('劳动时记录', data.ledgerRecords)}
+      ${stat('待处理申报', data.pendingReports)}
+    </div>
+
+    <h2>待核实的异常申报</h2>
+    ${pendingCards || '<p class="tiny muted">没有待处理的申报。</p>'}
+
+    <h2>签到接入</h2>
+    ${ingestBlock}
+
+    <h2>参与记录与批准</h2>
+    ${recordsBlock}
+
+    <h2>导出</h2>
+    ${exportBlock}
+
+    <h2>名册导入</h2>
+    <div class="card">
+      <p class="muted">CSV 三列：姓名、学号、班级，学号八位数字。任何一行不合格，整份都不导入——
+        半份名册比没有名册更难查。已有学号只更新姓名与班级，不重置密码、不改账号状态。</p>
+      <input type="file" id="roster-file" accept=".csv,text/csv">
+      <div class="tiny muted" id="roster-enc" style="margin-top:4px"></div>
+      <label for="roster-text" style="margin-top:10px">或直接粘贴（含表头也可）</label>
+      <textarea id="roster-text" rows="6" placeholder="姓名,学号,班级&#10;张三,20240011,数学 1 班"></textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost" id="roster-preview">先看会改什么</button>
+        <button id="roster-import">导入名册</button>
+      </div>
+      <div id="roster-result" style="margin-top:12px"></div>
+    </div>
+
+    <h2>规则配置</h2>
+    ${rulesBlock}
+
+    <h2>尚未建设</h2>
+    <div class="card">
+      ${(data.notBuiltYet ?? []).length
+    ? `<p class="muted">以下模块还没有界面。列出来是为了让状态可见，不用空白页假装已完成。</p>
+         <ul class="muted">${data.notBuiltYet.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : '<p class="muted" style="margin:0">目前没有列出的未建模块。这份清单空了，不代表系统没有缺陷——已知限制记在 docs 里。</p>'}
+    </div>
+  `, 'admin');
+  bindLogout();
+
+  // ── 名册导入：读文件按 UTF-8 试，失败退 GB18030（Excel 存出来的 CSV 常是 GBK）──
+  const fileEl = document.getElementById('roster-file');
+  const textEl = document.getElementById('roster-text');
+  const encEl = document.getElementById('roster-enc');
+  if (fileEl) {
+    fileEl.addEventListener('change', async () => {
+      const f = fileEl.files?.[0];
+      if (!f) return;
+      const buf = await f.arrayBuffer();
+      let encoding = 'UTF-8';
+      let text;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch {
+        text = new TextDecoder('gb18030').decode(buf);
+        encoding = 'GB18030（Excel 默认另存的编码）';
+      }
+      textEl.value = text;
+      if (encEl) encEl.textContent = `已读入 ${f.name}，按 ${encoding} 解码，${text.split('\n').filter((l) => l.trim()).length} 行。`;
+    });
+  }
+
+  const showRoster = (r) => {
+    const box = document.getElementById('roster-result');
+    if (!box) return;
+    if (r.errors?.length) {
+      box.innerHTML = `
+        <div class="notice error">有 ${r.errors.length} 行不合格，整份没有导入。改完再导。</div>
+        <table><thead><tr><th>行号</th><th>学号</th><th>原因</th></tr></thead>
+          <tbody>${r.errors.map((e) => `<tr><td>${e.line}</td><td>${esc(e.studentNo || '—')}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table>`;
+      return;
+    }
+    const rows = (r.dryRun ? [...(r.previewCreated ?? []), ...(r.previewUpdated ?? [])] : []);
+    box.innerHTML = `
+      <div class="notice">${r.dryRun ? '预览（还没有写库）' : '导入完成'}：新增 ${r.created} 人，更新 ${r.updated} 人，无变化 ${r.unchanged} 人。</div>
+      ${r.initialPassword ? `
+        <div class="card">
+          <div>新账号的统一初始密码（只显示这一次，请立即记下再分发）：</div>
+          <div style="font-size:20px;margin:6px 0"><code>${esc(r.initialPassword)}</code></div>
+          <div class="tiny muted">已有账号的密码没有改动；这份密码不写入任何页面，刷新就看不到了。</div>
+        </div>` : ''}
+      ${rows.length ? `
+        <table><thead><tr><th>姓名</th><th>学号</th><th>班级</th></tr></thead>
+          <tbody>${rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.studentNo)}</td><td>${esc(x.className)}</td></tr>`).join('')}</tbody></table>
+        ${rows.length >= 50 ? '<p class="tiny muted">只列出前 50 行。</p>' : ''}` : ''}`;
+  };
+
+  const post = async (dryRun) => {
+    const text = textEl?.value ?? '';
+    if (!text.trim()) { await renderAdmin('先把 CSV 内容贴进来或选一个文件。', true); return; }
+    try {
+      const r = await api('/api/admin/roster/import', { method: 'POST', body: { text, dryRun } });
+      if (r.imported) await renderAdmin(`名册已导入：新增 ${r.created} 人，更新 ${r.updated} 人。${r.initialPassword ? `新账号初始密码 ${r.initialPassword}（只显示这一次）` : ''}`);
+      else showRoster(r);
+    } catch (err) {
+      await renderAdmin(err.message, true);
+    }
+  };
+
+  const pvBtn = document.getElementById('roster-preview');
+  if (pvBtn) pvBtn.addEventListener('click', () => post(true));
+
+  const imBtn = document.getElementById('roster-import');
+  if (imBtn) imBtn.addEventListener('click', () => armConfirm(imBtn, '再点一次导入', () => post(false)));
+
+  // ── 签到接入：补正（学号对不上后按名册再匹配） ──
+  const remapBtn = document.getElementById('ingest-remap');
+  if (remapBtn) {
+    remapBtn.addEventListener('click', async () => {
+      try {
+        const r = await api('/api/admin/ingest/remap', { method: 'POST', body: {} });
+        await renderAdmin(`重新匹配完成：检查 ${r.scanned} 条，归位 ${r.fixed} 条。`);
+      } catch (err) {
+        await renderAdmin(err.message, true);
+      }
+    });
+  }
+
+  // ── 参与记录：生成草案 → 勾选批准 ──
+  const genBtn = document.getElementById('rec-generate');
+  if (genBtn) {
+    genBtn.addEventListener('click', async () => {
+      const activityId = document.getElementById('rec-activity')?.value;
+      if (!activityId) { await renderAdmin('先选一个已结束的活动。', true); return; }
+      genBtn.disabled = true;
+      try {
+        const r = await api('/api/admin/records/generate', { method: 'POST', body: { activityId: Number(activityId) } });
+        await renderAdmin(`记录草案已生成：新增 ${r.created} 条，已有 ${r.kept} 条未动${r.absent ? `，其中缺席 ${r.absent} 人` : ''}。${r.participantNote ? ` ${r.participantNote}` : ''}`);
+      } catch (err) {
+        await renderAdmin(err.message, true);
+      } finally {
+        genBtn.disabled = false;
+      }
+    });
+  }
+
+  const approveBtn = document.getElementById('rec-approve');
+  if (approveBtn) {
+    approveBtn.addEventListener('click', () => armConfirm(approveBtn, '再点一次批准', async () => {
+      const ids = [...app.querySelectorAll('[data-record]')]
+        .filter((el) => el.checked)
+        .map((el) => Number(el.dataset.record));
+      if (ids.length === 0) { await renderAdmin('先勾选要批准的记录。', true); return; }
+      try {
+        const r = await api('/api/admin/records/approve', { method: 'POST', body: { participationIds: ids } });
+        await renderAdmin(`已批准并记录 ${r.approved} 条。学生端「我的劳动时」立刻可见。`);
+      } catch (err) {
+        await renderAdmin(err.message, true);
+      }
+    }));
+  }
+
+  // ── 导出：文件名与范围都带在 URL 上，浏览器直接下载 ──
+  const exportUrl = (kind, format = null) => {
+    const q = new URLSearchParams({ kind });
+    if (format) q.set('format', format);
+    const y = document.getElementById('ex-year')?.value.trim();
+    const c = document.getElementById('ex-class')?.value.trim();
+    const a = document.getElementById('ex-activity')?.value;
+    const s = document.getElementById('ex-source')?.value;
+    if (y) q.set('year', y);
+    if (c) q.set('className', c);
+    if (a) q.set('activityId', a);
+    if (s) q.set('source', s);
+    return `/api/admin/export?${q.toString()}`;
+  };
+  const exXlsx = document.getElementById('ex-xlsx');
+  if (exXlsx) exXlsx.addEventListener('click', () => { location.href = exportUrl('summary', 'xlsx'); });
+  const exSummary = document.getElementById('ex-summary');
+  if (exSummary) exSummary.addEventListener('click', () => { location.href = exportUrl('summary'); });
+  const exDetail = document.getElementById('ex-detail');
+  if (exDetail) exDetail.addEventListener('click', () => { location.href = exportUrl('detail'); });
+
+  // ── 规则配置：按类型取值，改完整页重画（值变了别处也要跟着更新） ──
+  app.querySelectorAll('[data-rule-save]').forEach((btn) => btn.addEventListener('click', async () => {
+    const key = btn.dataset.ruleSave;
+    const el = app.querySelector(`[data-rule-input="${key}"]`);
+    if (!el) return;
+    const rule = rules.find((r) => r.key === key);
+    let value = el.value;
+    if (rule?.type === 'boolean') value = value === 'true';
+    else if (value === '') value = null;  // 清空 = 回到「未设定」，不是空字符串
+    try {
+      const r = await api('/api/admin/rules/update', { method: 'POST', body: { key, value } });
+      await renderAdmin(`已保存：${rule?.label ?? key} = ${r.valueText}。`);
+    } catch (err) {
+      await renderAdmin(err.message, true);
+    }
+  }));
+
+  app.querySelectorAll('[data-rule-reset]').forEach((btn) => btn.addEventListener('click', () => {
+    armConfirm(btn, '再点一次恢复默认', async () => {
+      try {
+        await api('/api/admin/rules/reset', { method: 'POST', body: { key: btn.dataset.ruleReset } });
+        await renderAdmin('已恢复默认值。');
+      } catch (err) {
+        await renderAdmin(err.message, true);
+      }
+    });
+  }));
+}
+
+// ── 管理员：审核一份异常申报 ────────────────────────────────────────────
+async function renderAdminReport(id, message = '', isError = false) {
+  let item;
+  try {
+    ({ item } = await api(`/api/reports/${id}`));
+  } catch (err) {
+    app.innerHTML = layout(`
+      ${backLink('#/admin', '管理台')}
+      <div class="notice error">${esc(err.message)}</div>`, 'admin');
+    bindLogout();
+    return;
+  }
+
+  const pending = item.status === 'pending' || item.status === 'needs_info';
+  const actions = pending ? `
+    <input id="decide-note" placeholder="驳回必须写理由；通过可以不写" style="min-width:240px">
+    <button data-decide="accept">通过</button>
+    <button class="ghost" data-decide="reject">驳回</button>` : '';
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${backLink('#/admin', '管理台')}
+    <h1>${esc(item.typeText)}</h1>
+    ${reportCard(item, { showActivity: true, actions })}
+    ${pending ? `<div class="notice">通过后一小时，这张单子上的图片会自动删除；单子、文字说明、图片张数与哈希保留。</div>`
+    : `<div class="notice">${esc(item.statusText)}${item.reviewedAt ? ` · ${shortTime(item.reviewedAt)}` : ''}</div>`}
+  `, 'admin');
+  bindLogout();
+  if (!pending) return;
+
+  app.querySelectorAll('[data-decide]').forEach((btn) => {
+    btn.addEventListener('click', () => armConfirm(btn, btn.dataset.decide === 'accept' ? '再点一次通过' : '再点一次驳回', async () => {
+      const note = document.getElementById('decide-note')?.value.trim() ?? '';
+      if (btn.dataset.decide === 'reject' && !note) {
+        await renderAdminReport(id, '驳回必须写理由，负责人要看到原因。', true);
+        return;
+      }
+      try {
+        const r = await api(`/api/admin/reports/${id}/decision`, {
+          method: 'POST',
+          body: { action: btn.dataset.decide, note: note || null, expectedVersion: item.version }
+        });
+        await renderAdminReport(id, r.status === 'accepted'
+          ? `已认可。图片将在 ${r.deleteAfter ? shortTime(r.deleteAfter) : '一小时后'} 自动删除。`
+          : '已驳回。负责人可以在补正后重新提交。');
+      } catch (err) {
+        await renderAdminReport(id, err.message, true);
+      }
+    }));
+  });
+}
+
+// ── 学生：与我有关的异常申报 ────────────────────────────────────────────
+async function renderMyReports(message = '', isError = false) {
+  let items = [];
+  try { ({ items } = await api('/api/my/reports')); } catch { items = []; }
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>与我有关的异常申报</h1>
+    <p class="muted">负责人在活动里提交的、涉及你的申报。管理员核实前不影响你的劳动时；核实后按结论处理。
+      图片在审核通过一小时后自动删除，文字说明会保留。</p>
+    ${items.length ? items.map((r) => reportCard(r, { showActivity: true })).join('')
+    : '<div class="empty">目前没有与你有关的申报。</div>'}`, 'enrollments');
+  bindLogout();
+}
+
+// ── 账号 ────────────────────────────────────────────────────────────────
+async function renderAccount(message = '', isError = false) {
+  const u = state.user;
+  const staff = canReviewUser(u) || isAdmin(u);
+
+  let contact = { email: null, wechat: null, note: null, public: true };
+  if (staff) {
+    try { ({ contact } = await api('/api/me/contact')); } catch { /* 读不到就留空 */ }
+  }
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>账号</h1>
+    <div class="card">
+      <div>${esc(u.name)}</div>
+      <div class="muted">学号 ${esc(u.studentNo ?? '—')}${u.className ? ` · ${esc(u.className)}` : ''}</div>
+      <div class="tiny muted" style="margin-top:6px">身份：${u.roles.length ? u.roles.map((r) => esc(r)).join('、') : '未分配'}</div>
+    </div>
+
+    ${staff ? `
+      <h2>我的联系与沟通时间</h2>
+      <form id="contact" class="card">
+        <label for="ce">工作邮箱（选填）</label>
+        <input id="ce" type="email" maxlength="120" value="${esc(contact.email ?? '')}" placeholder="name@gbu.edu.cn">
+        <label for="cw">企业微信（选填）</label>
+        <input id="cw" maxlength="60" value="${esc(contact.wechat ?? '')}">
+        <label for="cn">沟通时间（选填）</label>
+        <input id="cn" maxlength="120" value="${esc(contact.note ?? '')}" placeholder="例如：工作日 14:00–17:00 回复">
+        <div class="hint">学生在申请页与申请详情看到他所属审核人的这些信息。不用私人手机号。</div>
+        <label class="check">
+          <input id="cpub" type="checkbox" ${contact.public ? 'checked' : ''}>
+          <span>向学生展示我的联系方式</span>
+        </label>
+        <div class="hint">不勾选时学生看到「未提供」，需通过管理员转达。</div>
+        <div style="margin-top:14px"><button type="submit">保存联系方式</button></div>
+      </form>` : ''}
+
+    <h2>修改密码</h2>
+    <form id="chpw" class="card">
+      <label for="op">原密码</label>
+      <input id="op" type="password" autocomplete="current-password" required>
+      <label for="np">新密码</label>
+      <input id="np" type="password" autocomplete="new-password" required>
+      <div class="hint">至少 8 位，不能是纯数字。修改后需要重新登录。</div>
+      <div style="margin-top:14px"><button type="submit">保存</button></div>
+    </form>`, 'password');
+
+  bindLogout();
+
+  const cf = document.getElementById('contact');
+  if (cf) {
+    cf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/me/contact', {
+          method: 'PUT',
+          body: {
+            email: document.getElementById('ce').value.trim(),
+            wechat: document.getElementById('cw').value.trim(),
+            note: document.getElementById('cn').value.trim(),
+            public: document.getElementById('cpub').checked
+          }
+        });
+        await renderAccount('联系方式已保存，学生那边立即生效。');
+      } catch (err) {
+        await renderAccount(err.message, true);
+      }
+    });
+  }
+
+  document.getElementById('chpw').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/me/password', {
+        method: 'POST',
+        body: {
+          oldPassword: document.getElementById('op').value,
+          newPassword: document.getElementById('np').value
+        }
+      });
+      state.user = null;
+      renderLogin('密码已修改，请重新登录。');
+    } catch (err) {
+      renderAccount(err.message, true);
+    }
+  });
+}
+
+// ── 路由 ────────────────────────────────────────────────────────────────
+async function render() {
+  if (state.loading) return;
+  // 站内跳转前把未保存的表单写回，避免「点一下别的页面就没了」
+  if (state.flushDraft) {
+    try { state.flushDraft(); } catch { /* 忽略 */ }
+    state.flushDraft = null;
+  }
+  if (!state.user) { renderLogin(); return; }
+  if (state.user.mustChangePassword) { renderForcePassword(); return; }
+
+  // 每次换页顺手刷一次未读数：不做的话，刚接受完调剂拿到的新消息
+  // 要等整页刷新才出现红点，看上去像「没通知我」。
+  await refreshUnread();
+
+  let hash = location.hash.replace(/^#/, '') || homeHash(state.user);
+  let parts = hash.split('/').filter(Boolean);
+
+  // 身份不匹配的地址一律回首页。这一步是补上次那个「审核员进学生页」的漏洞：
+  // 藏导航链接只能挡住点击，挡不住地址栏和浏览器后退。
+  if (!routeAllowed(parts, state.user)) {
+    hash = homeHash(state.user);
+    parts = hash.replace(/^\//, '').split('/').filter(Boolean);
+    location.replace(`#${hash}`);
+  }
+
+  try {
+    if (parts[0] === 'admin' && parts[1] === 'reports' && parts[2]) await renderAdminReport(Number(parts[2]));
+    else if (parts[0] === 'admin') await renderAdmin();
+    else if (parts[0] === 'reviews' && parts[1]) await renderApplicationDetail(Number(parts[1]));
+    else if (parts[0] === 'reviews') await renderReviews();
+    else if (parts[0] === 'activities' && parts[1]) await renderActivityDetail(Number(parts[1]));
+    else if (parts[0] === 'activities') await renderActivities();
+    else if (parts[0] === 'apply') await renderApplyForm();
+    else if (parts[0] === 'my' && parts[1] === 'applications' && parts[2] && parts[3] === 'revision') await renderRevisionForm(Number(parts[2]));
+    else if (parts[0] === 'my' && parts[1] === 'applications' && parts[2] && parts[3] === 'edit') await renderResubmitForm(Number(parts[2]));
+    else if (parts[0] === 'my' && parts[1] === 'applications' && parts[2]) await renderApplicationDetail(Number(parts[2]));
+    else if (parts[0] === 'my' && parts[1] === 'applications') await renderMyApplications();
+    else if (parts[0] === 'my' && parts[1] === 'enrollments') await renderMyEnrollments();
+    else if (parts[0] === 'my' && parts[1] === 'invitations') await renderMyInvitations();
+    else if (parts[0] === 'my' && parts[1] === 'messages') await renderMessages('', false, parts[2] === 'unread');
+    else if (parts[0] === 'my' && parts[1] === 'reports') await renderMyReports();
+    else if (parts[0] === 'my' && parts[1] === 'hours') await renderMyHours();
+    else if (parts[0] === 'checkin') await renderCheckin(parts[1] ? Number(parts[1]) : null, parts[2] ?? null, parts[3] ?? null);
+    else if (parts[0] === 'manage' && parts[1]) await renderManageDetail(Number(parts[1]));
+    else if (parts[0] === 'manage') await renderManageList();
+    else if (parts[0] === 'password') await renderAccount();
+    else await renderActivities();
+  } catch (err) {
+    if (err.status === 401) {
+      state.user = null;
+      renderLogin('登录已过期，请重新登录。');
+      return;
+    }
+    app.innerHTML = layout(`
+      <div class="notice error">页面没能加载：${esc(err.message)}</div>
+      <p class="tiny muted">先刷新一次；仍然这样，把这句话原样告诉管理员——它说明前端与后台版本对不上，或接口少返回了字段。</p>`, '');
+    bindLogout();
+  }
+}
+
+async function boot() {
+  try {
+    const r = await api('/api/me');
+    state.user = r.user;
+    state.unread = Number(r.unread) || 0;
+  } catch {
+    state.user = null;
+  }
+  state.loading = false;
+  window.addEventListener('hashchange', render);
+  render();
+}
+
+boot();

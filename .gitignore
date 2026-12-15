@@ -1,0 +1,25 @@
+# 依赖
+node_modules/
+
+# 数据库文件（含账号密码哈希、学生信息、申报数据等敏感数据，绝不能提交）
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+
+# 用户上传的文件（佐证图片等）
+data/uploads/
+
+# 含明文密码的账号文件
+data/演示账号.txt
+演示账号清单.md
+
+# 运行时日志与临时文件
+*.log
+/tmp/
+.DS_Store
+Thumbs.db
+
+# 环境变量（若将来引入）
+.env
+.env.*
