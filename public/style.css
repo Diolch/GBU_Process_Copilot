@@ -176,3 +176,47 @@ ol.steps li .badge { margin-right: 6px; vertical-align: 1px; }
 .crumbs { margin: 4px 0 2px; }
 .crumbs a { font-size: 13px; color: var(--muted); text-decoration: none; }
 .crumbs a:hover { text-decoration: underline; }
+
+/* 顶部浮出的操作结果提示（toast）。固定定位，绿=成功、红=失败，几秒后自动消失。
+   不用 alert()：预览面板把站点放 iframe 里，原生对话框被拦截。 */
+#toast-holder {
+  position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+  z-index: 1000; display: flex; flex-direction: column; gap: 8px;
+  width: min(440px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+  padding: 12px 14px;
+  font-size: 14px;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  pointer-events: auto;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast.ok { border-left-color: var(--accent); }
+.toast.error { border-left-color: var(--danger); color: var(--danger); }
+
+/* 重置密码的内联确认条：在表格行下方展开，独立呈现「确认重置」警告，
+   不挤占按钮本身位置，也比把长句子塞进按钮文字更清晰。 */
+tr.reset-confirm td {
+  border-bottom: none;
+  background: #fdf6ec;
+}
+.reset-confirm-box {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--line));
+  border-radius: 8px;
+  background: #fff;
+}
+.reset-confirm-actions {
+  display: flex; gap: 8px; align-items: center;
+}
+.reset-confirm-actions button { padding: 6px 14px; font-size: 13px; }
+button.tiny { padding: 5px 12px; font-size: 12px; }

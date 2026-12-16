@@ -951,6 +951,32 @@ async function main() {
   });
   check('规则可恢复默认', ruleReset.status === 200, `状态 ${ruleReset.status}`);
 
+  // ── 账号清单与管理员重置密码 ────────────────────────────────────────
+  const usersRes = await (await fetch(`${base}/api/admin/users`, { headers: adminAuth })).json();
+  check('管理员可读账号清单（人名+学号）',
+    usersRes.ok === true && Array.isArray(usersRes.items) && usersRes.items.length > 0
+      && usersRes.items.every((u) => u.name && u.studentNo),
+    `条数 ${usersRes.items?.length}`);
+
+  const usersScope = await (await fetch(`${base}/api/admin/users?scope=students`, { headers: adminAuth })).json();
+  check('账号清单可按学生筛选',
+    usersScope.ok === true && usersScope.items.every((u) => u.roles.includes('student')),
+    `条数 ${usersScope.items?.length}`);
+
+  const usersStu = await fetch(`${base}/api/admin/users`, { headers: { Cookie: stuA } });
+  check('学生不能读账号清单（403）', usersStu.status === 403, `状态 ${usersStu.status}`);
+
+  const pwStu = await fetch(`${base}/api/admin/users/6/password`, {
+    method: 'POST', headers: j({ Cookie: stuA }), body: JSON.stringify({})
+  });
+  check('学生不能替别人重置密码（403）', pwStu.status === 403, `状态 ${pwStu.status}`);
+
+  const pwReset = await fetch(`${base}/api/admin/users/5/password`, {
+    method: 'POST', headers: j(adminAuth), body: JSON.stringify({})
+  });
+  const pwResetBody = await pwReset.json();
+  check('管理员可重置为初始密码', pwReset.status === 200 && pwResetBody.reset === true, `状态 ${pwReset.status}`);
+
   // CSRF 防线：非 JSON 写请求被拒
   const form = await fetch(`${base}/api/auth/login`, {
     method: 'POST',

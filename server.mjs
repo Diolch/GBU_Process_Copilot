@@ -17,7 +17,8 @@ import {
   createRouter, readJson, sendJson, sendError, sendHtml,
   parseCookies, setSessionCookie, clearSessionCookie, isHttps, clientIp
 } from './core/http.mjs';
-import { login, logout, resolveSession, changePassword } from './core/auth.mjs';
+import { login, logout, resolveSession, changePassword, resetPasswordByAdmin } from './core/auth.mjs';
+import { DEMO_PASSWORD } from './core/seed.mjs';
 import { respondInvitation } from './modules/invitations.mjs';
 import { listInbox, unreadCount, markRead, readOne } from './modules/messages.mjs';
 import { importRoster, rosterSummary } from './modules/roster.mjs';
@@ -43,7 +44,8 @@ import {
   publishPlan, startRevisionPlan, submitRevisionPlan, cancelRevisionPlan, updateMyContact,
   myManagedActivities, activityEnrollments, setEligibilityFor, createPreview, confirmPreviewFor,
   sendInvitationFor, revokeInvitationFor, activityInvitations,
-  saveReportDraft, loadReportDraft, clearReportDraft, lookupStudent
+  saveReportDraft, loadReportDraft, clearReportDraft, lookupStudent,
+  adminListUsers
 } from './modules/views.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -533,6 +535,24 @@ router.post('/api/admin/rules/reset', async (ctx) => {
 router.get('/api/admin/overview', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   return { ok: true, ...adminOverview(db, ctx.user) };
+});
+
+// 账号清单：统计卡片点进去的详情页，只给到人名 + 学号 + 角色 + 状态
+router.get('/api/admin/users', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const scope = ctx.query.scope ?? 'all';
+  return { ok: true, ...adminListUsers(db, ctx.user, { scope }) };
+});
+
+// 管理员重置指定账号密码：回到统一初始密码，对方下次登录后强制自己改密。
+// 管理员不输入新密码——密码由被重置的账号本人登录后设置。
+router.post('/api/admin/users/:id/password', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const r = resetPasswordByAdmin(db, ctx.user, {
+    userId: Number(ctx.params.id),
+    newPassword: DEMO_PASSWORD
+  });
+  return { ok: true, ...r, initialPassword: DEMO_PASSWORD };
 });
 
 // 名册导入：整份校验，任何一行不合格则整份不写库

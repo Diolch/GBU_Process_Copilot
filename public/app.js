@@ -147,6 +147,7 @@ function layout(inner, active) {
   const u = state.user;
   const items = navItems(u);
   return `
+    <div id="toast-holder" aria-live="polite"></div>
     <div class="topbar"><div class="wrap">
       <span class="brand">劳动时平台</span>
       <span class="userbox"><span class="muted tiny">${esc(u.name)}</span>
@@ -165,6 +166,28 @@ function layout(inner, active) {
 const notice = (msg, kind = '') => (msg ? `<div class="notice ${kind}">${esc(msg)}</div>` : '');
 
 const backLink = (href, label) => `<p class="crumbs"><a href="${href}">← 返回${label}</a></p>`;
+
+/**
+ * 顶部浮出的操作结果提示，几秒后自动消失。
+ * 用于「重置成功」这类需要明确、醒目反馈的动作——不能只靠页面顶部一条 notice，
+ * 否则用户点完按钮看不出到底成没成。
+ */
+let toastTimer = null;
+function toast(msg, kind = 'ok') {
+  const holder = document.getElementById('toast-holder');
+  if (!holder) return;
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  holder.appendChild(el);
+  // 请求下一帧再挂载 class，让「滑入」过渡能生效
+  requestAnimationFrame(() => el.classList.add('show'));
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove('show');
+    el.addEventListener('transitionend', () => el.remove(), { once: true });
+  }, 3200);
+}
 
 /**
  * 页面内二次确认。
@@ -2300,6 +2323,92 @@ async function renderManageDetail(id, message = '', isError = false) {
   }
 }
 
+// ── 管理台 · 账号清单 ───────────────────────────────────────────────────
+async function renderAdminUsers(scope = 'all', message = '', isError = false) {
+  const scopeText = scope === 'students' ? '学生' : scope === 'reviewers' ? '审核人员' : '在用账号';
+
+  let items = [];
+  try {
+    ({ items } = await api(`/api/admin/users?scope=${encodeURIComponent(scope)}`));
+  } catch (err) {
+    app.innerHTML = layout(`<div class="notice error">${esc(err.message)}</div>`, 'admin');
+    bindLogout();
+    return;
+  }
+
+  const statusText = (s) => s === 'active' ? '<span class="badge ok">在用</span>' : `<span class="badge warn">${esc(s ?? '未知')}</span>`;
+
+  const rows = items.map((u) => `
+    <tr data-user-row="${u.id}">
+      <td><strong>${esc(u.name)}</strong></td>
+      <td>${esc(u.studentNo ?? '—')}</td>
+      <td>${esc(u.roleText || '—')}</td>
+      <td>${u.className ? esc(u.className) : '—'}</td>
+      <td>${statusText(u.status)}</td>
+      <td><button class="ghost tiny" data-reset-pw="${u.id}">重置为初始密码</button></td>
+    </tr>`).join('');
+
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    ${backLink('#/admin', '管理台')}
+    <h1>${esc(scopeText)}（${items.length}）</h1>
+    <p class="muted">只列到「人名 + 学号」这一层，便于核对与重置密码。
+      点「重置为初始密码」后需再次确认，该账号密码会被恢复为统一初始密码，对方下次登录时会被要求自己设置新密码。</p>
+    <div class="card" style="overflow-x:auto">
+      ${items.length
+    ? `<table>
+        <thead><tr><th>姓名</th><th>学号</th><th>角色</th><th>班级</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`
+    : '<p class="tiny muted">没有符合条件的账号。</p>'}
+    </div>`, 'admin');
+
+  bindLogout();
+
+  // 重置交互：点「重置为初始密码」后，在该行下方展开一个醒目的确认条，
+  // 由用户点「确认重置」才真正提交。确认条独立呈现，不挤占按钮本身的位置。
+  app.querySelectorAll('[data-reset-pw]').forEach((btn) => {
+    const uid = btn.dataset.resetPw;
+    const item = items.find((x) => String(x.id) === String(uid));
+    const name = item?.name ?? '';
+    btn.addEventListener('click', () => {
+      // 先收起其它已经展开的确认条，避免同时出现多份
+      app.querySelectorAll('.reset-confirm').forEach((el) => el.remove());
+      const row = btn.closest('tr');
+      const tr = document.createElement('tr');
+      tr.className = 'reset-confirm';
+      tr.innerHTML = `
+        <td colspan="6">
+          <div class="reset-confirm-box">
+            <div class="reset-confirm-text">
+              <strong>确认要重置「${esc(name)}」的密码吗？</strong>
+              <div class="tiny muted">重置后密码恢复为统一初始密码，该账号本人下次登录时必须自行设置新密码。此操作不可撤销。</div>
+            </div>
+            <div class="reset-confirm-actions">
+              <button class="danger tiny" data-confirm-reset="${uid}">确认重置</button>
+              <button class="ghost tiny" data-cancel-reset>取消</button>
+            </div>
+          </div>
+        </td>`;
+      row.after(tr);
+
+      tr.querySelector('[data-confirm-reset]').addEventListener('click', async () => {
+        const confirmBtn = tr.querySelector('[data-confirm-reset]');
+        confirmBtn.disabled = true;
+        try {
+          await api(`/api/admin/users/${uid}/password`, { method: 'POST', body: {} });
+          await renderAdminUsers(scope);
+          toast(`已重置「${name}」的密码，对方登录后需自行改密。`);
+        } catch (err) {
+          confirmBtn.disabled = false;
+          toast(err.message, 'error');
+        }
+      });
+      tr.querySelector('[data-cancel-reset]').addEventListener('click', () => tr.remove());
+    });
+  });
+}
+
 // ── 管理台 ──────────────────────────────────────────────────────────────
 async function renderAdmin(message = '', isError = false) {
   let data;
@@ -2311,11 +2420,14 @@ async function renderAdmin(message = '', isError = false) {
     return;
   }
 
-  const stat = (label, value) => `
-    <div class="card" style="flex:1;min-width:130px">
+  const stat = (label, value, href = null) => {
+    const inner = `
       <div class="muted tiny">${label}</div>
-      <div style="font-size:22px"><strong>${value}</strong></div>
-    </div>`;
+      <div style="font-size:22px"><strong>${value}</strong></div>`;
+    return href
+      ? `<a class="card stat-link" href="${href}" style="flex:1;min-width:130px;text-decoration:none;color:inherit;display:block">${inner}</a>`
+      : `<div class="card" style="flex:1;min-width:130px">${inner}</div>`;
+  };
 
   let pendingReports = [];
   try { ({ items: pendingReports } = await api('/api/admin/reports?status=pending')); } catch { pendingReports = []; }
@@ -2506,9 +2618,9 @@ async function renderAdmin(message = '', isError = false) {
     ${notice(message, isError ? 'error' : '')}
     <h1>管理台</h1>
     <div class="row" style="align-items:stretch">
-      ${stat('在用账号', data.activeUsers)}
-      ${stat('学生', data.students)}
-      ${stat('审核人员', data.reviewers)}
+      ${stat('在用账号', data.activeUsers, '#/admin/users')}
+      ${stat('学生', data.students, '#/admin/users/students')}
+      ${stat('审核人员', data.reviewers, '#/admin/users/reviewers')}
     </div>
     <div class="row" style="align-items:stretch">
       ${stat('活动总数', data.activitiesTotal)}
@@ -2970,6 +3082,7 @@ async function render() {
 
   try {
     if (parts[0] === 'admin' && parts[1] === 'reports' && parts[2]) await renderAdminReport(Number(parts[2]));
+    else if (parts[0] === 'admin' && parts[1] === 'users') await renderAdminUsers(parts[2] ?? 'all');
     else if (parts[0] === 'admin') await renderAdmin();
     else if (parts[0] === 'reviews' && parts[1]) await renderApplicationDetail(Number(parts[1]));
     else if (parts[0] === 'reviews') await renderReviews();

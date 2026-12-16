@@ -567,6 +567,47 @@ export function adminOverview(db, user) {
   };
 }
 
+/**
+ * 管理员查账号清单。用于「在用账号 / 学生 / 审核人员」统计卡片点进去的详情页。
+ * 只给到「人名 + 学号」这个颗粒度，外加角色与账号状态，便于核对与改密，不导出敏感字段。
+ * scope 可选：all / students / reviewers，缺省 all。
+ */
+export function adminListUsers(db, user, { scope = 'all' } = {}) {
+  ensure(hasRole(db, user.id, 'admin'), '只有管理员可以查看账号清单', 403, 'NOT_ADMIN');
+
+  const rows = db.all(
+    `SELECT u.id, u.student_no AS studentNo, u.name, u.class_name AS className, u.status
+       FROM users u
+      ORDER BY u.student_no`
+  );
+  // 每个用户的角色集合，单独查一次再聚合，避免 GROUP_CONCAT 顺序不稳。
+  const roleRows = db.all('SELECT user_id AS uid, role FROM user_roles');
+  const rolesBy = new Map();
+  for (const r of roleRows) {
+    if (!rolesBy.has(r.uid)) rolesBy.set(r.uid, []);
+    rolesBy.get(r.uid).push(r.role);
+  }
+
+  const ROLE_TEXT = { admin: '管理员', reviewer: '审核', office: '学工审核', owner: '负责人', student: '学生', teacher: '教师' };
+
+  const items = rows.map((u) => {
+    const roles = rolesBy.get(u.id) ?? [];
+    if (scope === 'students' && !roles.includes('student')) return null;
+    if (scope === 'reviewers' && !roles.some((r) => r === 'reviewer' || r === 'office')) return null;
+    return {
+      id: u.id,
+      name: u.name,
+      studentNo: u.studentNo,
+      className: u.className ?? null,
+      status: u.status,
+      roles,
+      roleText: roles.map((r) => ROLE_TEXT[r] ?? r).join('、')
+    };
+  }).filter(Boolean);
+
+  return { items, total: items.length };
+}
+
 // ── 发布与修改（负责人端） ─────────────────────────────────────────────
 // 规则（博士 2026-12-14）：
 //   1. 两级审核都通过之前不准发布 —— publishActivity 自己会再校验一次；
