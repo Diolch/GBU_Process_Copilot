@@ -25,7 +25,7 @@ import { listRules, updateRule, resetRule } from './modules/rules-admin.mjs';
 import {
   remapUnmapped, ingestStatus, importAttendanceCsv
 } from './modules/attendance.mjs';
-import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable } from './modules/checkin.mjs';
+import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable, setActivityCheckinWindow, checkinWindow } from './modules/checkin.mjs';
 import {
   createReport, listForActivity, listForStudent, listForAdmin, reportDetail,
   decideReport, sweepAllEvidence
@@ -450,14 +450,15 @@ router.post('/api/admin/ingest/remap', async (ctx) => {
   return { ok: true, ...remapUnmapped(db, ctx.user, { activityId: body.activityId ? Number(body.activityId) : null }) };
 });
 
-// 签到表导入：负责人手里只有纸质签到表时走这条路
-router.post('/api/manage/activities/:id/attendance/import', async (ctx) => {
+// 签到表导入：只在管理员端开放，用于收录历史/存量签到数据（如网站上线前已有的纸质签到表）。
+// 负责人页不再提供导入入口；负责人现场签到走站内扫码。
+router.post('/api/admin/attendance/import', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const body = await readJson(ctx.req);
   return {
     ok: true,
     ...importAttendanceCsv(db, ctx.user, {
-      activityId: Number(ctx.params.id),
+      activityId: Number(body.activityId),
       text: body.text,
       dryRun: body.dryRun === true
     })
@@ -474,19 +475,34 @@ router.get('/api/manage/activities/:id/checkin/ticket', async (ctx) => {
   }) };
 });
 
-// 学生执行签到/签退。二维码票据是「从现场扫码」的证明，可选：
-// 扫码进入时带 tick/sign 校验；从导航列表直接点则不带，只靠时间窗与录取名单两道防线。
+// 负责人覆盖单个活动的签到/签退窗口（受管理员 checkin.max_window 上限约束）
+router.post('/api/manage/activities/:id/checkin/window', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const body = await readJson(ctx.req);
+  return { ok: true, ...setActivityCheckinWindow(db, ctx.user, {
+    activityId: Number(ctx.params.id),
+    openBefore: body.openBefore,
+    openAfter: body.openAfter,
+    closeBefore: body.closeBefore,
+    closeAfter: body.closeAfter
+  }) };
+});
+
+// 学生执行签到/签退。签到只能靠扫码：二维码票据是「从现场扫码」的唯一凭证，
+// 必须带 tick/sign 并通过校验，否则拒绝——手动点按钮的入口已取消。
+// kind 传 'auto'（或不传）：没签到就签到，已签到就签退，一个码管到底。
 router.post('/api/checkin', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const body = await readJson(ctx.req);
-  if (body.tick && body.sign) {
-    verifyCheckinTicket(db, {
-      activityId: body.activityId,
-      tick: body.tick,
-      sign: body.sign
-    });
+  if (!body.tick || !body.sign) {
+    throw new AppError('BAD_TICKET', '请从现场二维码扫码签到', 401);
   }
-  return { ok: true, ...doCheckin(db, ctx.user, { activityId: Number(body.activityId), kind: body.kind }) };
+  verifyCheckinTicket(db, {
+    activityId: body.activityId,
+    tick: body.tick,
+    sign: body.sign
+  });
+  return { ok: true, ...doCheckin(db, ctx.user, { activityId: Number(body.activityId), kind: body.kind || 'auto' }) };
 });
 
 // 学生端：我当前能签到/签退的活动列表

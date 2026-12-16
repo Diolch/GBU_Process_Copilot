@@ -100,7 +100,7 @@ function passAll(db, applicationId) {
 test('只有全部审核通过的申请才能发布', () => {
   const db = setup(undefined, 'office');
   assert.throws(() => publishActivity(db, owner, { applicationId: 1 }),
-    /学工审核中.*只有两级审核都通过才能发布/s);
+    /学工审核中.*只有审核通过或符合免审条件才能发布/s);
   db.close();
 });
 

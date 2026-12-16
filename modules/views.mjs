@@ -24,6 +24,7 @@ import {
   listForStudent, listForActivity, sendInvitation, revokeInvitation, postStartAt
 } from './invitations.mjs';
 import { attendanceSummary } from './attendance.mjs';
+import { checkinWindow } from './checkin.mjs';
 import {
   formatSchoolTime, formatSchoolRange, parseSchoolTime, toSchoolInput, DEFAULT_TZ_OFFSET
 } from './school-time.mjs';
@@ -183,10 +184,28 @@ export function applyToActivity(db, user, activityId, body) {
 /** 我的报名：在招募模块的结果上补群入口与待答邀请提示。 */
 export function myEnrollments(db, user) {
   const items = listMyEnrollments(db, user);
-  return items.map((it) => ({
-    ...it,
-    groupLink: it.status === 'admitted' ? groupLinkFor(db, it.activityId, it.kind) : null
-  }));
+  return items.map((it) => {
+    // 签到状态：该学生在这项活动里的现场签到/签退（source='web'）是否有有效记录。
+    // 无论是否在时间窗内都展示状态，学生能在「我的报名」里看到自己签没签到。
+    let checkin = { checkedIn: false, checkedOut: false };
+    if (it.status === 'admitted') {
+      const row = db.one(
+        `SELECT
+           SUM(CASE WHEN kind='check_in' THEN 1 ELSE 0 END) AS ins,
+           SUM(CASE WHEN kind='check_out' THEN 1 ELSE 0 END) AS outs
+         FROM attendance_events
+         WHERE source='web' AND activity_id = ? AND student_id = ?
+           AND superseded_by IS NULL AND status = 'valid'`,
+        it.activityId, user.id
+      );
+      checkin = { checkedIn: (row?.ins ?? 0) > 0, checkedOut: (row?.outs ?? 0) > 0 };
+    }
+    return {
+      ...it,
+      groupLink: it.status === 'admitted' ? groupLinkFor(db, it.activityId, it.kind) : null,
+      checkin
+    };
+  });
 }
 
 /** 我的待答邀请。 */
@@ -267,7 +286,9 @@ export function submitPlan(db, user, body) {
   }
 
   const reviewerId = Number(body?.reviewerId);
-  ensure(Number.isInteger(reviewerId) && reviewerId > 0, '请选择一级审核人');
+  if (!['teacher', 'reviewer', 'office', 'admin'].some(role => hasRole(db, user.id, role))) {
+    ensure(Number.isInteger(reviewerId) && reviewerId > 0, '请选择一级审核人');
+  }
 
   const result = submitApplication(db, user, {
     title: payload.title,
@@ -737,6 +758,9 @@ export function activityEnrollments(db, user, activityId) {
     endAt: act.end_at,
     timeText: formatSchoolRange(act.start_at, act.end_at, offsetOf(db)),
     place: act.place,
+    // 签到/签退窗口：当前生效值（含活动级覆盖，已钳到管理员上限）+ 上限，
+    // 供负责人页回显并约束其设置范围
+    checkinWindow: checkinWindow(db, act),
     ...enrollInfo(db, act.start_at, offsetOf(db)),
     posts,
     invitations: listForActivity(db, user, activityId),

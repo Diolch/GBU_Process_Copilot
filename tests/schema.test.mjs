@@ -17,9 +17,9 @@ function makeActivity(db) {
   db.run("INSERT INTO posts(id, activity_id, name, duties, capacity) VALUES(1,1,'现场协作','引导参与者并维持现场秩序',2)");
 }
 
-test('迁移可执行且版本为 11', () => {
+test('迁移可执行且版本为 12', () => {
   const db = openDb(':memory:');
-  assert.equal(db.schemaVersion(), 11);
+  assert.equal(db.schemaVersion(), 12);
   const tables = db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map((r) => r.name);
   for (const t of ['users', 'sessions', 'rules', 'categories', 'applications', 'review_steps',
     'activities', 'publications', 'group_links', 'enrollments', 'invitations',
@@ -35,7 +35,7 @@ test('迁移重复执行不报错（幂等）', () => {
   const a = openDb(file);
   a.close();
   const b = openDb(file);
-  assert.equal(b.schemaVersion(), 11);
+  assert.equal(b.schemaVersion(), 12);
   b.close();
 });
 
@@ -266,6 +266,6 @@ test('健康检查只读且返回结构版本', () => {
   const db = openDb(':memory:');
   const h = db.health();
   assert.equal(h.ok, true);
-  assert.equal(h.schemaVersion, 11);
+  assert.equal(h.schemaVersion, 12);
   db.close();
 });

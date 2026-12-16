@@ -626,6 +626,39 @@ async function main() {
       && stuHoursAfter.summary?.recordCount >= 1,
     JSON.stringify(stuHoursAfter).slice(0, 160));
 
+  // ── 站内扫码签到：取票据的权限与窗口 ────────────────────────────────
+  // 此时活动仍是 published（改期在下面才发起），时间固定在 2026-12-28，此刻不在签到窗口内。
+  const qrTicket = await fetch(`${base}/api/manage/activities/${pubBody.activityId}/checkin/ticket?origin=${encodeURIComponent(base)}`, {
+    headers: auth2
+  });
+  check('负责人取签到码：未到窗口返回 409 且不泄码',
+    qrTicket.status === 409, `状态 ${qrTicket.status}`);
+
+  const qrTicketByStudent = await fetch(`${base}/api/manage/activities/${pubBody.activityId}/checkin/ticket`, {
+    headers: { Cookie: stuA }
+  });
+  check('学生不能取签到码（403）', qrTicketByStudent.status === 403, `状态 ${qrTicketByStudent.status}`);
+
+  // 学生可签到列表：此刻无窗口内活动，返回空列表而非报错
+  const myCheckin = await (await fetch(`${base}/api/my/checkin`, { headers: { Cookie: stuA } })).json();
+  check('学生可签到列表为空（无窗口内活动）',
+    myCheckin.ok === true && Array.isArray(myCheckin.items) && myCheckin.items.length === 0,
+    JSON.stringify(myCheckin).slice(0, 120));
+
+  // 签到只能靠扫码：不带票据（手动点按钮）一律 401 拒绝——手动签到入口已取消。
+  const admittedCookie = waitStudentNo === '20240005' ? stuB : stuA; // 录取的那位（非候补）
+  const fakeCheckinAdmitted = await fetch(`${base}/api/checkin`, {
+    method: 'POST', headers: j(admittedCookie), body: JSON.stringify({ activityId: pubBody.activityId, kind: 'check_in' })
+  });
+  check('无票据签到被拒（401，签到只能扫码）', fakeCheckinAdmitted.status === 401, `状态 ${fakeCheckinAdmitted.status}`);
+
+  // 带伪造票据也一样被拒：签名对不上
+  const fakeTicketCheckin = await fetch(`${base}/api/checkin`, {
+    method: 'POST', headers: j(admittedCookie),
+    body: JSON.stringify({ activityId: pubBody.activityId, kind: 'auto', tick: '999999999', sign: 'deadbeefdeadbeef' })
+  });
+  check('伪造票据签到被拒（401）', fakeTicketCheckin.status === 401, `状态 ${fakeTicketCheckin.status}`);
+
   const revStart = await fetch(`${base}/api/applications/${appId}/revision/start`, {
     method: 'POST',
     headers: { ...auth2, 'Content-Type': 'application/json' },
@@ -833,70 +866,38 @@ async function main() {
   const guestInbox = await fetch(`${base}/api/my/messages`);
   check('未登录不能读收件箱（401）', guestInbox.status === 401, `状态 ${guestInbox.status}`);
 
-  // ── 签到表导入（负责人，没有扫码设备的场次） ────────────────────────
+  // ── 签到表导入（管理员端补录历史数据） ────────────────────────────────
   const attCsv = `学号,类型,时间\n${person.studentNo},签到,08:55\n${person.studentNo},签退,12:00`;
-  const attPreview = await (await fetch(`${base}/api/manage/activities/${pubBody.activityId}/attendance/import`, {
-    method: 'POST', headers: j(auth2), body: JSON.stringify({ text: attCsv, dryRun: true })
+  const attPreview = await (await fetch(`${base}/api/admin/attendance/import`, {
+    method: 'POST', headers: j(adminAuth), body: JSON.stringify({ activityId: pubBody.activityId, text: attCsv, dryRun: true })
   })).json();
   check('签到表预览只统计不写库',
     attPreview.ok === true && attPreview.dryRun === true && attPreview.total === 2 && attPreview.people === 1,
     JSON.stringify(attPreview).slice(0, 160));
 
-  const attImport = await (await fetch(`${base}/api/manage/activities/${pubBody.activityId}/attendance/import`, {
-    method: 'POST', headers: j(auth2), body: JSON.stringify({ text: attCsv })
+  const attImport = await (await fetch(`${base}/api/admin/attendance/import`, {
+    method: 'POST', headers: j(adminAuth), body: JSON.stringify({ activityId: pubBody.activityId, text: attCsv })
   })).json();
   check('签到表可以导入（2 条）', attImport.ok === true && attImport.accepted === 2,
     JSON.stringify(attImport).slice(0, 160));
 
-  const attAgain = await (await fetch(`${base}/api/manage/activities/${pubBody.activityId}/attendance/import`, {
-    method: 'POST', headers: j(auth2), body: JSON.stringify({ text: attCsv })
+  const attAgain = await (await fetch(`${base}/api/admin/attendance/import`, {
+    method: 'POST', headers: j(adminAuth), body: JSON.stringify({ activityId: pubBody.activityId, text: attCsv })
   })).json();
   check('同一份表重导不翻倍', attAgain.duplicated === 2 && attAgain.accepted === 0,
     JSON.stringify(attAgain).slice(0, 160));
 
-  const attBad = await (await fetch(`${base}/api/manage/activities/${pubBody.activityId}/attendance/import`, {
-    method: 'POST', headers: j(auth2), body: JSON.stringify({ text: '学号,类型,时间\n123,签到,08:55' })
+  const attBad = await (await fetch(`${base}/api/admin/attendance/import`, {
+    method: 'POST', headers: j(adminAuth), body: JSON.stringify({ activityId: pubBody.activityId, text: '学号,类型,时间\n123,签到,08:55' })
   })).json();
   check('有一行不合格整份不导并给出原因',
     attBad.imported === false && attBad.errors?.length === 1 && attBad.errors[0].line === 2,
     JSON.stringify(attBad).slice(0, 160));
 
-  const attByOther = await fetch(`${base}/api/manage/activities/${pubBody.activityId}/attendance/import`, {
-    method: 'POST', headers: j(waitStudentNo === '20240005' ? stuB : stuA), body: JSON.stringify({ text: attCsv })
+  const attByOther = await fetch(`${base}/api/admin/attendance/import`, {
+    method: 'POST', headers: j(auth2), body: JSON.stringify({ activityId: pubBody.activityId, text: attCsv })
   });
-  check('非本活动负责人不能导签到表（403）', attByOther.status === 403, `状态 ${attByOther.status}`);
-
-  // ── 站内扫码签到：取票据的权限与窗口 ────────────────────────────────
-  // 活动时间固定在 2026-12-28，此刻不在签到窗口内，取码应返回 409（NOT_YET）
-  const qrTicket = await fetch(`${base}/api/manage/activities/${pubBody.activityId}/checkin/ticket?origin=${encodeURIComponent(base)}`, {
-    headers: auth2
-  });
-  check('负责人取签到码：未到窗口返回 409 且不泄码',
-    qrTicket.status === 409, `状态 ${qrTicket.status}`);
-
-  const qrTicketByStudent = await fetch(`${base}/api/manage/activities/${pubBody.activityId}/checkin/ticket`, {
-    headers: { Cookie: stuA }
-  });
-  check('学生不能取签到码（403）', qrTicketByStudent.status === 403, `状态 ${qrTicketByStudent.status}`);
-
-  // 学生可签到列表：此刻无窗口内活动，返回空列表而非报错
-  const myCheckin = await (await fetch(`${base}/api/my/checkin`, { headers: { Cookie: stuA } })).json();
-  check('学生可签到列表为空（无窗口内活动）',
-    myCheckin.ok === true && Array.isArray(myCheckin.items) && myCheckin.items.length === 0,
-    JSON.stringify(myCheckin).slice(0, 120));
-
-  // 录取者未到签到窗口（活动固定在 2026-12-28），签到被拒 409
-  const admittedCookie = waitStudentNo === '20240005' ? stuB : stuA; // 录取的那位（非候补）
-  const fakeCheckinAdmitted = await fetch(`${base}/api/checkin`, {
-    method: 'POST', headers: j(admittedCookie), body: JSON.stringify({ activityId: pubBody.activityId, kind: 'check_in' })
-  });
-  check('录取者窗口外签到被拒（409 未到时间）', fakeCheckinAdmitted.status === 409, `状态 ${fakeCheckinAdmitted.status}`);
-
-  // 无票据 + 不在录取名单：用一个从未报名的账号（管理员不是学生，也非录取名单）
-  const fakeCheckinAdmin = await fetch(`${base}/api/checkin`, {
-    method: 'POST', headers: j(adminAuth), body: JSON.stringify({ activityId: pubBody.activityId, kind: 'check_in' })
-  });
-  check('不在录取名单签到被拒（403）', fakeCheckinAdmin.status === 403, `状态 ${fakeCheckinAdmin.status}`);
+  check('非管理员不能导签到表（403）', attByOther.status === 403, `状态 ${attByOther.status}`);
 
   // xlsx：一份文件两张表，内容类型必须是 xlsx 的那个
   const xlsxRes = await fetch(`${base}/api/admin/export?format=xlsx&kind=summary`, { headers: adminAuth });

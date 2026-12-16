@@ -15,6 +15,12 @@ export function hasRole(db, userId, role) {
   return !!db.one('SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?', userId, role);
 }
 
+export function submissionStage(db, actor) {
+  if (hasRole(db, actor.id, 'office') || hasRole(db, actor.id, 'admin')) return 'approved';
+  if (hasRole(db, actor.id, 'teacher') || hasRole(db, actor.id, 'reviewer')) return 'office';
+  return 'first';
+}
+
 function loadApplication(db, applicationId) {
   const app = db.one('SELECT * FROM applications WHERE id = ?', applicationId);
   ensure(app, '申请不存在', 404, 'APPLICATION_NOT_FOUND');
@@ -44,8 +50,11 @@ export function submitApplication(db, actor, input) {
   const { title, categoryCode = null, payload, reviewerId, requestKey } = input;
   ensure(typeof title === 'string' && title.trim(), '活动主题不能为空');
   ensure(payload && typeof payload === 'object', '缺少方案内容');
-  ensure(Number.isInteger(reviewerId), '必须选择一级审核人');
+  const stage = submissionStage(db, actor);
   ensure(reviewerId !== actor.id, '不能选择自己作为审核人', 400, 'SELF_REVIEW');
+  if (stage === 'first') {
+    ensure(Number.isInteger(reviewerId), '必须选择一级审核人');
+  }
 
   // 幂等：同一请求键只产生一份申请
   if (requestKey) {
@@ -54,16 +63,18 @@ export function submitApplication(db, actor, input) {
   }
 
   return db.tx(() => {
-    const reviewer = db.one('SELECT id, name, status FROM users WHERE id = ?', reviewerId);
-    ensure(reviewer, '所选审核人不存在', 400, 'REVIEWER_NOT_FOUND');
-    ensure(reviewer.status === 'active', '所选审核人当前不可用');
-    ensure(hasRole(db, reviewerId, 'reviewer'), '所选用户不具备一级审核权限', 400, 'REVIEWER_NOT_AUTHORIZED');
+    if (stage === 'first') {
+      const reviewer = db.one('SELECT id, name, status FROM users WHERE id = ?', reviewerId);
+      ensure(reviewer, '所选审核人不存在', 400, 'REVIEWER_NOT_FOUND');
+      ensure(reviewer.status === 'active', '所选审核人当前不可用');
+      ensure(hasRole(db, reviewerId, 'reviewer'), '所选用户不具备一级审核权限', 400, 'REVIEWER_NOT_AUTHORIZED');
+    }
 
     const at = nowIso();
     const app = db.run(
       `INSERT INTO applications(owner_id, title, category_code, current_stage, version, created_at, updated_at)
-       VALUES(?,?,?, 'first', 1, ?, ?)`,
-      actor.id, title.trim(), categoryCode, at, at
+       VALUES(?,?,?,?, 1, ?, ?)`,
+      actor.id, title.trim(), categoryCode, stage, at, at
     );
     const applicationId = Number(app.lastInsertRowid);
 
@@ -74,15 +85,16 @@ export function submitApplication(db, actor, input) {
     );
     const versionId = Number(ver.lastInsertRowid);
 
-    db.run(
+    if (stage !== 'approved') db.run(
       `INSERT INTO review_steps(application_id, stage, version_id, reviewer_id, status)
-       VALUES(?, 'first', ?, ?, 'pending')`,
-      applicationId, versionId, reviewerId
+       VALUES(?, ?, ?, ?, 'pending')`,
+      applicationId, stage, versionId, stage === 'first' ? reviewerId : null
     );
 
+    if (stage === 'approved') db.audit({ actorId: actor.id, action: 'application.review_exempt', targetType: 'application', targetId: applicationId, detail: { versionId, basis: 'office_or_admin' } });
     db.audit({ actorId: actor.id, action: 'application.submit', targetType: 'application', targetId: applicationId, detail: { reviewerId } });
 
-    const result = { applicationId, version: 1, stage: 'first' };
+    const result = { applicationId, version: 1, stage };
     if (requestKey) {
       db.run('INSERT INTO request_keys(key, user_id, endpoint, response, created_at) VALUES(?,?,?,?,?)',
         requestKey, actor.id, 'submitApplication', JSON.stringify(result), at);
@@ -373,7 +385,8 @@ export function submitRevision(db, actor, input) {
       "SELECT reviewer_id FROM review_steps WHERE application_id = ? AND stage = 'first' ORDER BY id DESC LIMIT 1",
       applicationId
     );
-    ensure(prev?.reviewer_id, '缺少一级审核人，无法提交修改稿', 409, 'NO_REVIEWER');
+    const stage = submissionStage(db, actor);
+    ensure(stage !== 'first' || prev?.reviewer_id, '缺少一级审核人，无法提交修改稿', 409, 'NO_REVIEWER');
 
     const at = nowIso();
     const nextVersion = latestVersionNo(db, applicationId) + 1;
@@ -382,19 +395,20 @@ export function submitRevision(db, actor, input) {
        VALUES(?,?,?,?,?)`,
       applicationId, nextVersion, JSON.stringify(payload), actor.id, at
     );
-    db.run(
+    if (stage !== 'approved') db.run(
       `INSERT INTO review_steps(application_id, stage, version_id, reviewer_id, status)
-       VALUES(?, 'first', ?, ?, 'pending')`,
-      applicationId, Number(ver.lastInsertRowid), prev.reviewer_id
+       VALUES(?, ?, ?, ?, 'pending')`,
+      applicationId, stage, Number(ver.lastInsertRowid), stage === 'first' ? prev.reviewer_id : null
     );
     db.run('UPDATE applications SET current_stage = ?, version = version + 1, updated_at = ? WHERE id = ?',
-      'first', at, applicationId);
+      stage, at, applicationId);
 
+    if (stage === 'approved') db.audit({ actorId: actor.id, action: 'application.review_exempt', targetType: 'application', targetId: applicationId, detail: { versionId: Number(ver.lastInsertRowid), basis: 'office_or_admin' } });
     db.audit({
       actorId: actor.id, action: 'application.submit_revision', targetType: 'application', targetId: applicationId,
       detail: { version: nextVersion }
     });
-    return { applicationId, version: nextVersion, stage: 'first' };
+    return { applicationId, version: nextVersion, stage };
   });
 }
 

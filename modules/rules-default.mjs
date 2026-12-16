@@ -177,6 +177,41 @@ export const DEFAULT_RULES = [
     status: 'unconfirmed',
     source: '博士 2026-12-14：录取由系统自己录取，负责人只在冲突时调剂',
     note: '待定：已录取的人退出后，空出的岗位由系统按候补顺位自动递补，还是走调剂由负责人发起？'
+  },
+  {
+    key: 'checkin.open_before',
+    value: 20,
+    status: 'confirmed',
+    source: '博士 2026-12-16：签到默认在活动开始前 20 分钟开放',
+    note: '签到窗口 = 开始前这么多分钟 到 结束后 checkin.open_after 分钟；负责人可对单个活动覆盖，但不得超过 checkin.max_window'
+  },
+  {
+    key: 'checkin.open_after',
+    value: 10,
+    status: 'confirmed',
+    source: '博士 2026-12-16：签到默认可延续到活动结束后 10 分钟',
+    note: '迟到者（活动开始后到达）在活动结束前＋这么多分钟内仍可签到'
+  },
+  {
+    key: 'checkin.close_before',
+    value: 10,
+    status: 'confirmed',
+    source: '博士 2026-12-16：签退默认在活动结束前 10 分钟开放',
+    note: '签退窗口 = 结束前这么多分钟 到 结束后 checkin.close_after 分钟'
+  },
+  {
+    key: 'checkin.close_after',
+    value: 20,
+    status: 'confirmed',
+    source: '博士 2026-12-16：签退默认可延续到活动结束后 20 分钟',
+    note: '早退者（活动结束前就离开）从结束前 checkin.close_before 分钟起即可签退'
+  },
+  {
+    key: 'checkin.max_window',
+    value: 30,
+    status: 'confirmed',
+    source: '博士 2026-12-16：签到/签退的前后放宽上限为 30 分钟，由管理员控制',
+    note: '负责人对单个活动覆盖窗口时，四个方向的值都不得超过这个上限；改大这一项即放宽所有活动的上限'
   }
 ];
 

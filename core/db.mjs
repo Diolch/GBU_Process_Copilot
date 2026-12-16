@@ -33,7 +33,40 @@ export const nowIso = () => new Date().toISOString();
 
 export function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
+
+  let db;
+  try {
+    db = new DatabaseSync(file);
+    // 打开后立刻做完整性检查：传输/拷贝中损坏的库（尤其 demo 库随代码打包上传到
+    // 沙箱后被破坏）会在这里暴露。磁盘库损坏时删除重建，而不是让服务起不来。
+    if (file !== ':memory:') {
+      const check = db.prepare('PRAGMA quick_check').get();
+      const ok = check && Object.values(check)[0] === 'ok';
+      if (!ok) {
+        db.close();
+        fs.rmSync(file, { force: true });
+        for (const suffix of ['-wal', '-shm', '-journal']) {
+          fs.rmSync(file + suffix, { force: true });
+        }
+        console.warn(`[db] 检测到损坏的数据库文件，已重建：${file}`);
+        db = new DatabaseSync(file);
+      }
+    }
+  } catch (err) {
+    // 打开即失败（同样常见于传输损坏）：磁盘库直接删掉重建，内存库则原样抛出。
+    if (file !== ':memory:') {
+      try { db?.close(); } catch { /* 可能未打开 */ }
+      fs.rmSync(file, { force: true });
+      for (const suffix of ['-wal', '-shm', '-journal']) {
+        fs.rmSync(file + suffix, { force: true });
+      }
+      console.warn(`[db] 打开数据库失败（${err.message}），已重建：${file}`);
+      db = new DatabaseSync(file);
+    } else {
+      throw err;
+    }
+  }
+
   db.exec('PRAGMA journal_mode=WAL');
   db.exec('PRAGMA foreign_keys=ON');
   db.exec('PRAGMA busy_timeout=5000');

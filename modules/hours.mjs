@@ -7,10 +7,10 @@
 // 所以求和时两者都要算，少算一边就会得出错误的累计。
 
 export const SOURCE_LABELS = {
-  activity: '活动',
-  cafe: '咖啡屋',
-  venue: '劳动维护场地',
-  school_batch: '学校统一发放'
+  activity: '活动劳动时',
+  cafe: '咖啡屋劳动实践',
+  venue: '场地维护劳动',
+  school_batch: '校级统一认定'
 };
 
 const ORDER = ['activity', 'cafe', 'venue', 'school_batch'];

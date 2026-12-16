@@ -40,7 +40,12 @@ const META = {
   'export.detail_include_pending': ['明细导出含未记录条目', '必须保持关闭：导出只含已正式记录的条目'],
   'review.approver_role': ['劳动时批准人', '当前代码固定为管理员，改这一项不生效'],
   'evidence.delete_after_minutes': ['佐证图片审核后删除延迟（分钟）', '通过后经过这么多分钟删原图，文字与哈希保留'],
-  'enrollment.auto_backfill': ['已录取者退出后自动递补', '当前代码一律自动递补，不看这一项']
+  'enrollment.auto_backfill': ['已录取者退出后自动递补', '当前代码一律自动递补，不看这一项'],
+  'checkin.open_before': ['签到默认提前开放（分钟）', '签到默认在活动开始前这么多分钟开放'],
+  'checkin.open_after': ['签到默认延后截止（分钟）', '签到默认可延续到活动结束后这么多分钟'],
+  'checkin.close_before': ['签退默认提前开放（分钟）', '签退默认在活动结束前这么多分钟开放'],
+  'checkin.close_after': ['签退默认延后截止（分钟）', '签退默认可延续到活动结束后这么多分钟'],
+  'checkin.max_window': ['签到/签退放宽上限（分钟）', '负责人对单个活动覆盖窗口时，前后各方向都不得超过这个上限']
 };
 
 /**
@@ -63,7 +68,12 @@ export const USED_BY_CODE = new Set([
   'plan.required.materials',
   'plan.required.safety',
   'plan.required.outcomes',
-  'evidence.delete_after_minutes'
+  'evidence.delete_after_minutes',
+  'checkin.open_before',
+  'checkin.open_after',
+  'checkin.close_before',
+  'checkin.close_after',
+  'checkin.max_window'
 ]);
 
 const STATUS_TEXT = {
@@ -150,6 +160,11 @@ export function updateRule(db, actor, { key, value } = {}) {
       ensure(Number.isInteger(next), `${META[key]?.[0] ?? key} 要填整数`, 400, 'BAD_TYPE');
     }
     if (key === 'password.min_length') ensure(next >= 6 && next <= 64, '密码最短长度应在 6–64 之间', 400, 'OUT_OF_RANGE');
+    // 签到窗口相关：都是「分钟」的整数，且不能是负数；上限给一个宽松硬顶防止写错
+    if (key.startsWith('checkin.')) {
+      ensure(Number.isInteger(next) && next >= 0, `${META[key]?.[0] ?? key} 要填非负整数（分钟）`, 400, 'BAD_TYPE');
+      ensure(next <= 24 * 60, `${META[key]?.[0] ?? key} 不能超过 1440 分钟`, 400, 'OUT_OF_RANGE');
+    }
   } else {
     ensure(value === null || typeof value === 'string', `${META[key]?.[0] ?? key} 要填文字`, 400, 'BAD_TYPE');
     if (value !== null) next = String(value).trim();

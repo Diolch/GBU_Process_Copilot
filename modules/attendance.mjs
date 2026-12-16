@@ -227,8 +227,9 @@ function parseCsvTime(text, fallbackDate) {
 export function importAttendanceCsv(db, actor, { activityId, text, dryRun = false } = {}) {
   const act = db.one('SELECT * FROM activities WHERE id = ?', Number(activityId));
   ensure(act, '活动不存在', 404, 'ACTIVITY_NOT_FOUND');
-  const allowed = act.owner_id === actor.id || hasRole(db, actor.id, 'admin');
-  ensure(allowed, '只有该活动的负责人或管理员可以导入签到表', 403, 'NOT_OWNER');
+  // 入口已移到管理员端，只允许管理员导入（用于收录历史/存量数据）。
+  const allowed = hasRole(db, actor.id, 'admin');
+  ensure(allowed, '只有管理员可以导入签到表', 403, 'NOT_ADMIN');
 
   const fallbackDate = formatSchoolTime(act.start_at, offsetOf(db)).slice(0, 10);
   const lines = normalizeCsv(text).split('\n');

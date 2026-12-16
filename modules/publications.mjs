@@ -62,7 +62,7 @@ function isManager(db, app, actor) {
 
 /** 取「学工关通过」的那个版本——审核通过的是它，发布也只能用它。 */
 export function approvedVersion(db, applicationId) {
-  const row = db.one(
+  let row = db.one(
     `SELECT s.version_id, v.version AS version_no, v.payload, v.submitted_at
        FROM review_steps s
        JOIN application_versions v ON v.id = s.version_id
@@ -70,6 +70,12 @@ export function approvedVersion(db, applicationId) {
       ORDER BY s.id DESC LIMIT 1`,
     applicationId
   );
+  const exempt = db.one(`SELECT detail FROM audit_log WHERE target_type='application' AND target_id=? AND action='application.review_exempt' ORDER BY id DESC LIMIT 1`, String(applicationId));
+  if (exempt) {
+    const versionId = JSON.parse(exempt.detail).versionId;
+    const exemptVersion = db.one('SELECT id AS version_id, version AS version_no, payload, submitted_at FROM application_versions WHERE id=? AND application_id=?', versionId, applicationId);
+    if (exemptVersion && (!row || exemptVersion.version_no > row.version_no)) row = exemptVersion;
+  }
   if (!row) return null;
   return { ...row, payload: JSON.parse(row.payload) };
 }
@@ -285,7 +291,7 @@ export function publishActivity(db, actor, input) {
 
     ensure(
       app.current_stage === 'approved',
-      `申请当前状态是「${STAGE_TEXT[app.current_stage] ?? app.current_stage}」，只有两级审核都通过才能发布`,
+      `申请当前状态是「${STAGE_TEXT[app.current_stage] ?? app.current_stage}」，只有审核通过或符合免审条件才能发布`,
       409, 'NOT_APPROVED'
     );
 

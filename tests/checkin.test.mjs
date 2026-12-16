@@ -5,17 +5,38 @@
 //   2. 票据 60 秒一档、签名防伪造，错签名/过期一律拒；
 //   3. 三条校验：录取名单内、时间窗内、未重复；
 //   4. 签到只写 attendance_events，绝不写 participations（不自动计劳动时）。
+//
+// 时间窗（2026-12-16 定，默认值）：
+//   签到窗 = [开始前 20 分钟, 结束后 10 分钟]
+//   签退窗 = [结束前 10 分钟, 结束后 20 分钟]
+// 负责人可覆盖，但各方向不得超过 checkin.max_window（默认 30 分钟）。
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../core/db.mjs';
 import { ensureRules } from '../modules/rules-default.mjs';
-import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable } from '../modules/checkin.mjs';
+import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable, setActivityCheckinWindow, checkinWindow } from '../modules/checkin.mjs';
 
-function setup({ startOffsetMs = -30 * 60_000, endOffsetMs = 3 * 3600_000 } = {}) {
+const MIN = 60_000;
+
+test('暂停活动不接受签到', () => {
+  const { db, worker } = setup();
+  db.run("UPDATE activities SET status='suspended' WHERE id=200");
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_in' }), e => e.code === 'NOT_PUBLISHED');
+  db.close();
+});
+
+test('签到窗口结束后不再生成二维码', () => {
+  // 结束后 25 分钟：签到窗(到结束+10)已关，签退窗(到结束+20)也已关
+  const { db, owner } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -25 * MIN });
+  assert.throws(() => checkinTicket(db, owner, { activityId: 200 }), e => e.code === 'TOO_LATE');
+  db.close();
+});
+
+function setup({ startOffsetMs = -30 * MIN, endOffsetMs = 3 * 3600_000, winOverrides = null } = {}) {
   const db = openDb(':memory:');
   ensureRules(db);
-  // 时间按「现在」构造，保证落在签到窗口内
+  // 时间按「现在」构造，默认落在活动进行中（签到窗内）
   const start = new Date(Date.now() + startOffsetMs).toISOString();
   const end = new Date(Date.now() + endOffsetMs).toISOString();
 
@@ -34,6 +55,13 @@ function setup({ startOffsetMs = -30 * 60_000, endOffsetMs = 3 * 3600_000 } = {}
     `INSERT INTO activities(id, application_id, owner_id, title, place, start_at, end_at, status, version)
      VALUES(200,100,2,'绿化养护','B205',?,?, 'published',1)`, start, end
   );
+  if (winOverrides) {
+    db.run(
+      `UPDATE activities SET checkin_open_before=?, checkin_open_after=?, checkout_open_before=?, checkout_open_after=? WHERE id=200`,
+      winOverrides.openBefore ?? null, winOverrides.openAfter ?? null,
+      winOverrides.closeBefore ?? null, winOverrides.closeAfter ?? null
+    );
+  }
   db.run("INSERT INTO posts(id, activity_id, name, duties, capacity, preset_minutes) VALUES(301,200,'引导','指路',2,120)");
   // 同学3：worker 已录取；同学4：participant 已录取
   db.run(
@@ -58,7 +86,7 @@ test('负责人能取码，学生不能', () => {
   const { db, owner, worker } = setup();
   const t = checkinTicket(db, owner, { activityId: 200, origin: 'https://school.example' });
   assert.equal(t.activityId, 200);
-  assert.match(t.path, /^https:\/\/school\.example\/checkin\/200\/\d+\/[0-9a-f]{16}$/);
+  assert.match(t.path, /^https:\/\/school\.example\/#\/checkin\/200\/\d+\/[0-9a-f]{16}$/);
   assert.ok(t.svg.includes('<svg'));
   assert.throws(() => checkinTicket(db, worker, { activityId: 200 }), /只有该活动的负责人或管理员/);
 });
@@ -126,8 +154,29 @@ test('同一人同类型重复签到被拒', () => {
   assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_in' }), /你已经签过到了/);
 });
 
-test('签到和签退是两条记录，互不冲突', () => {
+test('auto 模式：未签到则签到', () => {
   const { db, worker } = setup();
+  const r = doCheckin(db, worker, { activityId: 200, kind: 'auto' });
+  assert.equal(r.kind, 'check_in');
+});
+
+test('auto 模式：已签到未签退则签退（在签退窗内）', () => {
+  // 活动刚结束（结束后 5 分钟）：签到窗已关，签退窗(结束前10~结束后20)内
+  const { db, worker } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -5 * MIN });
+  doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
+  const r = doCheckin(db, worker, { activityId: 200, kind: 'auto' });
+  assert.equal(r.kind, 'check_out');
+});
+
+test('auto 模式：签到签退都完成则报已完成', () => {
+  const { db, worker } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -5 * MIN });
+  doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
+  doCheckin(db, worker, { activityId: 200, kind: 'check_out' });
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'auto' }), /已完成签到和签退/);
+});
+
+test('签到和签退是两条记录，互不冲突', () => {
+  const { db, worker } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -5 * MIN });
   doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
   const r = doCheckin(db, worker, { activityId: 200, kind: 'check_out' });
   assert.equal(r.kind, 'check_out');
@@ -138,17 +187,63 @@ test('不在录取名单不能签到', () => {
   assert.throws(() => doCheckin(db, owner, { activityId: 200, kind: 'check_in' }), /不在这项活动的录取名单/);
 });
 
-test('活动已结束不能再签到，但签退有 30 分钟宽限', () => {
-  const { db, worker } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -10 * 60_000 }); // 10 分钟前结束
-  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_in' }), /活动已结束/);
-  // 签退仍在 30 分钟宽限内
+test('活动结束超过签到宽限不能再签到，但签退仍可', () => {
+  // 结束后 15 分钟：签到窗(到结束+10)已关，签退窗(到结束+20)内
+  const { db, worker } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -15 * MIN });
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_in' }), /不能再签到/);
   const r = doCheckin(db, worker, { activityId: 200, kind: 'check_out' });
   assert.equal(r.kind, 'check_out');
 });
 
-test('活动结束超过 30 分钟，签退也被拒', () => {
-  const { db, worker } = setup({ startOffsetMs: -4 * 3600_000, endOffsetMs: -40 * 60_000 }); // 40 分钟前结束
-  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_out' }), /超过 30 分钟/);
+test('活动结束超过签退宽限，签退也被拒', () => {
+  // 结束后 25 分钟：签退窗(到结束+20)已关
+  const { db, worker } = setup({ startOffsetMs: -4 * 3600_000, endOffsetMs: -25 * MIN });
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_out' }), /不能再签退/);
+});
+
+test('活动进行中（结束前 30 分钟开外）不能提前签退', () => {
+  // 活动才开始，离结束还有很久，不落在签退窗（结束前 10 分钟才开放）
+  const { db, worker } = setup({ startOffsetMs: -10 * MIN, endOffsetMs: 3 * 3600_000 });
+  assert.throws(() => doCheckin(db, worker, { activityId: 200, kind: 'check_out' }), /还没到签退时间/);
+});
+
+// ── 时间窗覆盖与上限 ────────────────────────────────────────────────────
+
+test('负责人可覆盖窗口，且各方向受 max_window 上限钳制', () => {
+  const { db, owner } = setup();
+  // 默认上限 30 分钟；设 40 会被拒
+  assert.throws(
+    () => setActivityCheckinWindow(db, owner, { activityId: 200, openBefore: 40 }),
+    /不能超过 30 分钟/
+  );
+  // 合法的覆盖（都在 30 以内）能写入
+  setActivityCheckinWindow(db, owner, { activityId: 200, openBefore: 25, openAfter: 15, closeBefore: 12, closeAfter: 18 });
+  const win = checkinWindow(db, db.one('SELECT * FROM activities WHERE id=200'));
+  assert.equal(win.config.openBefore, 25);
+  assert.equal(win.config.openAfter, 15);
+  assert.equal(win.config.closeBefore, 12);
+  assert.equal(win.config.closeAfter, 18);
+});
+
+test('非负责人不能覆盖窗口', () => {
+  const { db, worker } = setup();
+  assert.throws(
+    () => setActivityCheckinWindow(db, worker, { activityId: 200, openBefore: 10 }),
+    /只有该活动的负责人或管理员/
+  );
+});
+
+test('默认窗口与上限来自规则', () => {
+  const { db, worker } = setup();
+  const act = db.one('SELECT * FROM activities WHERE id=200');
+  const win = checkinWindow(db, act);
+  // 默认值：签到前20后10，签退前10后20，上限30
+  assert.equal(win.config.openBefore, 20);
+  assert.equal(win.config.openAfter, 10);
+  assert.equal(win.config.closeBefore, 10);
+  assert.equal(win.config.closeAfter, 20);
+  assert.equal(win.config.maxWindow, 30);
+  assert.equal(win.config.overrides.openBefore, null);
 });
 
 // ── 不自动计劳动时 ──────────────────────────────────────────────────────
@@ -172,17 +267,23 @@ test('可签到列表只含在时间窗内、在录取名单里的活动', () =>
   assert.equal(items.length, 1);
   assert.equal(items[0].activityId, 200);
   assert.equal(items[0].canCheckIn, true);
-  assert.equal(items[0].canCheckOut, true);
+  // 活动进行中，签退窗未到，故 canCheckOut 为 false
+  assert.equal(items[0].canCheckOut, false);
 });
 
-test('签过到后 canCheckIn 变 false，签过退后 canCheckOut 变 false', () => {
+test('签过到后 canCheckIn 变 false', () => {
   const { db, worker } = setup();
   doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
-  let items = myCheckinable(db, worker);
+  const items = myCheckinable(db, worker);
   assert.equal(items[0].canCheckIn, false);
   assert.equal(items[0].checkedIn, true);
+});
+
+test('签退窗内签过退后 canCheckOut 变 false', () => {
+  const { db, worker } = setup({ startOffsetMs: -2 * 3600_000, endOffsetMs: -5 * MIN });
+  doCheckin(db, worker, { activityId: 200, kind: 'check_in' });
   doCheckin(db, worker, { activityId: 200, kind: 'check_out' });
-  items = myCheckinable(db, worker);
+  const items = myCheckinable(db, worker);
   assert.equal(items[0].canCheckOut, false);
   assert.equal(items[0].checkedOut, true);
 });

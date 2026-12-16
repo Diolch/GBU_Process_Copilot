@@ -4,7 +4,7 @@
 //   1. 一行不合格整份不导 —— 漏一行等于一个人少算劳动时，而他不会知道被漏了；
 //   2. 整份重导不会翻倍（同一文件第二次全是 duplicate）；
 //   3. 改了时间后重导，新版本取代旧版本，旧行留着。
-// 另外：只有该活动的负责人或管理员能导。
+// 另外：只有管理员能导（入口已移到管理员端，用于补录历史数据）。
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,8 +39,8 @@ const CSV = [
 ].join('\n');
 
 test('导入成功：三个人次入库，学号按名册匹配', () => {
-  const { db, owner } = setup();
-  const r = importAttendanceCsv(db, owner, { activityId: 200, text: CSV });
+  const { db, admin } = setup();
+  const r = importAttendanceCsv(db, admin, { activityId: 200, text: CSV });
   assert.equal(r.imported, true);
   assert.equal(r.total, 3);
   assert.equal(r.accepted, 3);
@@ -51,24 +51,24 @@ test('导入成功：三个人次入库，学号按名册匹配', () => {
 });
 
 test('只写时刻时，日期取活动当天（纸质签到表常只写几点几分）', () => {
-  const { db, owner } = setup();
-  importAttendanceCsv(db, owner, { activityId: 200, text: '学号,类型,时间\n20240003,签到,08:55' });
+  const { db, admin } = setup();
+  importAttendanceCsv(db, admin, { activityId: 200, text: '学号,类型,时间\n20240003,签到,08:55' });
   assert.equal(db.one('SELECT occurred_at FROM attendance_events').occurred_at, '2026-12-20T00:55:00.000Z');
 });
 
 test('整份重导：全部算重复，不翻倍', () => {
-  const { db, owner } = setup();
-  importAttendanceCsv(db, owner, { activityId: 200, text: CSV });
-  const again = importAttendanceCsv(db, owner, { activityId: 200, text: CSV });
+  const { db, admin } = setup();
+  importAttendanceCsv(db, admin, { activityId: 200, text: CSV });
+  const again = importAttendanceCsv(db, admin, { activityId: 200, text: CSV });
   assert.equal(again.duplicated, 3);
   assert.equal(again.accepted, 0);
   assert.equal(db.one('SELECT COUNT(*) AS n FROM attendance_events').n, 3);
 });
 
 test('改了时间后重导：新版本取代旧版本，旧行还在', () => {
-  const { db, owner } = setup();
-  importAttendanceCsv(db, owner, { activityId: 200, text: '学号,类型,时间\n20240003,签到,08:55' });
-  importAttendanceCsv(db, owner, { activityId: 200, text: '学号,类型,时间\n20240003,签到,08:40' });
+  const { db, admin } = setup();
+  importAttendanceCsv(db, admin, { activityId: 200, text: '学号,类型,时间\n20240003,签到,08:55' });
+  importAttendanceCsv(db, admin, { activityId: 200, text: '学号,类型,时间\n20240003,签到,08:40' });
 
   const rows = db.all('SELECT * FROM attendance_events ORDER BY external_version');
   assert.equal(rows.length, 2, '两版都在');
@@ -77,8 +77,8 @@ test('改了时间后重导：新版本取代旧版本，旧行还在', () => {
 });
 
 test('一行不合格就整份不导，并指出是哪一行', () => {
-  const { db, owner } = setup();
-  const r = importAttendanceCsv(db, owner, {
+  const { db, admin } = setup();
+  const r = importAttendanceCsv(db, admin, {
     activityId: 200,
     text: '学号,类型,时间\n20240003,签到,08:55\n123,签到,09:00\n20240004,吃饭,09:10'
   });
@@ -92,8 +92,8 @@ test('一行不合格就整份不导，并指出是哪一行', () => {
 });
 
 test('预览只统计不写库', () => {
-  const { db, owner } = setup();
-  const r = importAttendanceCsv(db, owner, { activityId: 200, text: CSV, dryRun: true });
+  const { db, admin } = setup();
+  const r = importAttendanceCsv(db, admin, { activityId: 200, text: CSV, dryRun: true });
   assert.equal(r.dryRun, true);
   assert.equal(r.checkIn, 2);
   assert.equal(r.checkOut, 1);
@@ -102,33 +102,33 @@ test('预览只统计不写库', () => {
 });
 
 test('不在名册的学号：照存并提示补名册之后能归位', () => {
-  const { db, owner } = setup();
-  const r = importAttendanceCsv(db, owner, { activityId: 200, text: '学号,类型,时间\n20249999,签到,08:55' });
+  const { db, admin } = setup();
+  const r = importAttendanceCsv(db, admin, { activityId: 200, text: '学号,类型,时间\n20249999,签到,08:55' });
   assert.equal(r.accepted, 1);
   assert.equal(r.unmatched, 1);
   assert.match(r.note, /重新匹配/);
   assert.equal(db.one('SELECT status FROM attendance_events').status, 'unmapped');
 });
 
-test('不是本活动负责人不能导', () => {
-  const { db, other } = setup();
-  assert.throws(() => importAttendanceCsv(db, other, { activityId: 200, text: CSV }), /负责人或管理员/);
+test('非管理员不能导（负责人也不行）', () => {
+  const { db, owner } = setup();
+  assert.throws(() => importAttendanceCsv(db, owner, { activityId: 200, text: CSV }), /管理员/);
 });
 
-test('管理员可以代导', () => {
+test('管理员可以导', () => {
   const { db, admin } = setup();
   assert.equal(importAttendanceCsv(db, admin, { activityId: 200, text: CSV }).accepted, 3);
 });
 
 test('兼容从 Excel 直接粘贴的制表符', () => {
-  const { db, owner } = setup();
-  const r = importAttendanceCsv(db, owner, { activityId: 200, text: '20240003\t签到\t08:55' });
+  const { db, admin } = setup();
+  const r = importAttendanceCsv(db, admin, { activityId: 200, text: '20240003\t签到\t08:55' });
   assert.equal(r.accepted, 1);
 });
 
 test('空文件如实说，不静默成功', () => {
-  const { db, owner } = setup();
-  const r = importAttendanceCsv(db, owner, { activityId: 200, text: '学号,类型,时间\n' });
+  const { db, admin } = setup();
+  const r = importAttendanceCsv(db, admin, { activityId: 200, text: '学号,类型,时间\n' });
   assert.equal(r.imported, false);
   assert.match(r.errors[0].reason, /没有可导入的行/);
 });
