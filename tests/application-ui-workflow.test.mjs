@@ -29,8 +29,8 @@ test('reviewer defaults guide only one way; explicit guide is preserved and sear
   reviewer.value='2'; reviewer.handlers.change(); assert.equal(guide.value,'2');
   guide.value='3'; guide.handlers.change(); assert.equal(reviewer.value,'2');
   reviewer.value='4'; reviewer.handlers.change(); assert.equal(guide.value,'3');
-  reviewer.options=[{value:'',textContent:'请选择'},{value:'2',textContent:'张老师（202400002）'},{value:'3',textContent:'李学工（202400003）'}];
-  el('reviewer-search').handlers.input({target:{value:'202400003'}});
+  reviewer.options=[{value:'',textContent:'请选择'},{value:'2',textContent:'张老师 · 企业微信：zhang · 邮箱：zhang@example.org'},{value:'3',textContent:'李学工 · 企业微信：li · 邮箱：li@example.org'}];
+  el('reviewer-search').handlers.input({target:{value:'li@example.org'}});
   assert.equal(reviewer.options[1].hidden,true); assert.equal(reviewer.options[2].hidden,false);
 });
 test('select-all supports checking, clearing and partial-state indication',()=>{
@@ -42,8 +42,20 @@ test('select-all supports checking, clearing and partial-state indication',()=>{
   rows[0].checked=false; rows[0].handlers.change(); assert.equal(all.indeterminate,true);
   all.checked=false; all.handlers.change(); assert.ok(rows.every(x=>!x.checked));
 });
-test('admin render no longer exposes labor-hour operations',()=>{
+test('admin retains batch import but not labor-hour approval or export',()=>{
   const admin=src.slice(src.indexOf('async function renderAdmin(message'),src.indexOf('async function renderAdminReport('));
-  for(const text of ['id="rec-approve"','id="hours-import"','id="ex-xlsx"',"api('/api/admin/records"]) assert.ok(!admin.includes(text),text);
+  for(const text of ['id="rec-approve"','id="ex-xlsx"',"api('/api/admin/records"]) assert.ok(!admin.includes(text),text);
+  assert.ok(admin.includes('id="hours-import"'));
+  assert.ok(admin.includes("api('/api/admin/hours/import'"));
   assert.ok(src.includes('data-office='));
+});
+
+test('teacher choices show work contacts instead of staff numbers and respect hidden contacts',()=>{
+  const {c}=context();
+  vm.runInContext(src.slice(src.indexOf('function planFormHtml('),src.indexOf('/** 提交前先在本页')),c);
+  const html=vm.runInContext("planFormHtml({}, {reviewers:[{id:2,name:'张老师',studentNo:'202400002',wechat:'zhang-work',email:'zhang@example.org'}],teachers:[{id:3,name:'李老师',studentNo:'202400003',hidden:true,wechat:'private-wechat',email:'private@example.org'}],showReviewer:true})",c);
+  assert.match(html,/企业微信：zhang-work/);
+  assert.match(html,/邮箱：zhang@example.org/);
+  assert.match(html,/企业微信：未公开/);
+  for(const value of ['202400002','202400003','private-wechat','private@example.org','姓名或工号']) assert.ok(!html.includes(value),value);
 });

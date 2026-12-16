@@ -961,6 +961,14 @@ async function main() {
   check('一级审核候选包含普通教师与学工', [2,3].every(id => reviewerCandidates.items?.some(u => u.id === id)));
   const missingGuide = await fetch(`${base}/api/applications`, {method:'POST',headers:j(auth2),body:JSON.stringify({reviewerId:2,payload:{...detail.item.payload,guide_teacher_id:null}})});
   check('HTTP 提交不允许缺指导老师', missingGuide.status === 400);
+  const hoursInput = {title:'管理员历史劳动时补录',workDate:'2026-12-01',hours:1,text:'20240004,学生,2024级'};
+  const adminHours = await fetch(`${base}/api/admin/hours/import`, {method:'POST',headers:j(adminAuth),body:JSON.stringify(hoursInput)});
+  const adminHoursBody = await adminHours.json();
+  check('管理员可批量补录劳动时', adminHours.ok && adminHoursBody.recorded === 1);
+  const duplicateHours = await (await fetch(`${base}/api/admin/hours/import`, {method:'POST',headers:j(adminAuth),body:JSON.stringify(hoursInput)})).json();
+  check('管理员重复补录不重复入账', duplicateHours.recorded === 0);
+  const studentHours = await fetch(`${base}/api/admin/hours/import`, {method:'POST',headers:j(auth2),body:JSON.stringify(hoursInput)});
+  check('学生不能批量补录劳动时', studentHours.status === 403);
   const adminGenerateDenied = await fetch(`${base}/api/admin/records/generate`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({activityId:pubBody.activityId})});
   check('管理员不能生成劳动时记录', adminGenerateDenied.status === 403);
   const adminApproveDenied = await fetch(`${base}/api/admin/records/approve`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({participationIds:[1]})});

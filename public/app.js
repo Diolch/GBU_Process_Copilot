@@ -905,7 +905,7 @@ function postRowHtml(i, p = {}) {
 
 function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReviewer = false } = {}) {
   const posts = Array.isArray(p.posts) && p.posts.length ? p.posts : [{}];
-  const teacherOptions = (selected, list = teachers) => list.map((r) => `<option value="${r.id}" ${Number(selected) === r.id ? 'selected' : ''}>${esc(r.name)}${r.studentNo ? `（${esc(r.studentNo)}）` : ''}</option>`).join('');
+  const teacherOptions = (selected, list = teachers) => list.map((r) => `<option value="${r.id}" ${Number(selected) === r.id ? 'selected' : ''}>${esc(r.name)} · 企业微信：${esc(r.hidden ? '未公开' : (r.wechat || '未提供'))} · 邮箱：${esc(r.hidden ? '未公开' : (r.email || '未提供'))}</option>`).join('');
   const reviewerOpts = teacherOptions(p.reviewer_id, reviewers);
   return `
     <form id="plan-form" class="card">
@@ -950,12 +950,12 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
       <div class="hint">只给审核人员看，不会展示给学生。</div>
 
       <label for="guide_teacher_id">指导老师（必填）</label>
-      <input id="guide-search" type="search" placeholder="搜索老师姓名或工号" aria-label="搜索指导老师">
+      <input id="guide-search" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索指导老师">
       <select id="guide_teacher_id" required><option value="">请选择指导老师</option>${teacherOptions(p.guide_teacher_id)}</select>
       <div class="hint">默认与所选一级审核人相同；也可独立选择其他老师。</div>
       ${showReviewer ? `
         <label for="reviewer">一级审核人</label>
-        <input id="reviewer-search" type="search" placeholder="搜索老师姓名或工号" aria-label="搜索一级审核人">
+        <input id="reviewer-search" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索一级审核人">
         <select id="reviewer"><option value="">请选择一级审核人</option>${reviewerOpts}</select>
         <div class="hint">可选择全体老师（包括学工老师），不根据指导老师自动选择审核人。</div>` : ''}
       <details style="margin-top:16px" ${p.category ? '' : 'open'}><summary>分类与补充信息（分类必选）</summary>
@@ -2689,6 +2689,20 @@ async function renderAdmin(message = '', isError = false) {
       <div id="teacher-result" style="margin-top:12px"></div>
     </div>
 
+    <h2>批量导入劳动时</h2>
+    <div class="card">
+      <p class="muted">补录已核实的过往劳动时，导入后直接形成正式记录，不用于活动结束后的学工审核。同一活动名称、日期和学号不会重复导入；任一行有误则整份不写入。单次最多 5000 人。</p>
+      <label for="hours-title">活动名称</label><input id="hours-title" maxlength="120">
+      <label for="hours-date">活动日期</label><input id="hours-date" type="date">
+      <label for="hours-value">每人劳动时（小时）</label><input id="hours-value" type="number" min="0.01" max="24" step="any">
+      <label for="hours-file">名单 CSV 文件</label><input id="hours-file" type="file" accept=".csv,text/csv">
+      <div id="hours-encoding" class="tiny muted"></div>
+      <label for="hours-text">或粘贴名单（学号、姓名、年级）</label>
+      <textarea id="hours-text" rows="5" placeholder="学号,姓名,年级&#10;20240004,张三,2024级"></textarea>
+      <button id="hours-import">导入劳动时</button>
+      <div id="hours-result" style="margin-top:12px" role="status" aria-live="polite"></div>
+    </div>
+
     <h2>规则配置</h2>
     ${rulesBlock}
 
@@ -2836,6 +2850,39 @@ async function renderAdmin(message = '', isError = false) {
   if (tPvBtn) tPvBtn.addEventListener('click', () => postTeacher(true));
   const tImBtn = document.getElementById('teacher-import');
   if (tImBtn) tImBtn.addEventListener('click', () => armConfirm(tImBtn, '再点一次导入', () => postTeacher(false)));
+
+  // ── 批量导入劳动时：复用 CSV 解码，整份校验及幂等由 records 服务保证 ──
+  const hoursTextEl = document.getElementById('hours-text');
+  const hoursResult = document.getElementById('hours-result');
+  const hoursButton = document.getElementById('hours-import');
+  document.getElementById('hours-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const result = await readTableFile(file);
+      if (result.kind === 'xlsx') throw new Error('劳动时名单请使用 CSV 文件或粘贴文本。');
+      hoursTextEl.value = result.text;
+      document.getElementById('hours-encoding').textContent = `已读入 ${result.label}`;
+    } catch (err) {
+      document.getElementById('hours-encoding').textContent = err.message;
+    }
+  });
+  hoursButton?.addEventListener('click', () => armConfirm(hoursButton, '再点一次确认导入', async () => {
+    hoursButton.disabled = true;
+    try {
+      const result = await api('/api/admin/hours/import', { method: 'POST', body: {
+        title: document.getElementById('hours-title').value.trim(),
+        workDate: document.getElementById('hours-date').value,
+        hours: document.getElementById('hours-value').value,
+        text: hoursTextEl.value
+      } });
+      hoursResult.innerHTML = result.errors?.length
+        ? `<div class="notice error">整份未导入，请修正以下问题。</div><table><thead><tr><th>行号</th><th>学号</th><th>原因</th></tr></thead><tbody>${result.errors.map(e => `<tr><td>${esc(e.line)}</td><td>${esc(e.studentNo)}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table>`
+        : `<div class="notice">导入完成：共 ${result.total} 人，新增 ${result.recorded} 条，跳过已有记录 ${result.total - result.recorded} 条。</div>`;
+    } catch (err) {
+      hoursResult.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+    } finally { hoursButton.disabled = false; }
+  }));
 
   // ── 规则配置：按类型取值，改完整页重画（值变了别处也要跟着更新） ──
   app.querySelectorAll('[data-rule-save]').forEach((btn) => btn.addEventListener('click', async () => {

@@ -336,13 +336,13 @@ function parseHoursText(text) {
 }
 
 /**
- * 批量导入劳动时。学工专用。
+ * 批量导入劳动时。管理员或学工可用；与活动结束后的学工审批独立。
  * input: { title, workDate, hours, text } 或 { title, workDate, hours, buffer }
  * 每人生成一条 source='school_batch' 的已记录参与认定 + 统计。
  * 整份校验：有学号对不上或格式错，整份不写库。
  */
 export function importHoursBatch(db, actor, { title, workDate, hours, text = null, buffer = null } = {}) {
-  ensure(canApprove(db, actor), '只有学工可以导入劳动时', 403, 'NOT_AUTHORIZED');
+  ensure(hasRole(db, actor.id, 'admin') || canApprove(db, actor), '只有管理员或学工可以导入劳动时', 403, 'NOT_AUTHORIZED');
   ensure(typeof title === 'string' && title.trim(), '活动名称不能为空', 400, 'TITLE_REQUIRED');
   ensure(workDate && !Number.isNaN(Date.parse(workDate)), '活动日期无法识别', 400, 'BAD_DATE');
   const h = Number(hours);

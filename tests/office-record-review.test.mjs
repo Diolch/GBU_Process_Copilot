@@ -40,10 +40,18 @@ test('office-only can discover ended activities, generate, read pending and appr
   assert.equal(listRecords(db, office).length, 0);
 });
 
-test('direct batch labor-hour import cannot bypass office approval', t => {
-  const { db, admin, office } = setup(t);
-  denied(() => importHoursBatch(db, admin, {}));
-  assert.throws(() => importHoursBatch(db, office, {}), e => e.code === 'TITLE_REQUIRED');
+test('batch import permits admin and office, rejects others, validates whole file and remains idempotent', t => {
+  const { db, admin, office, owner } = setup(t);
+  denied(() => importHoursBatch(db, owner, {}));
+  for (const actor of [admin, office]) assert.throws(() => importHoursBatch(db, actor, {}), e => e.code === 'TITLE_REQUIRED');
+  const input = {title:'过往劳动',workDate:'2026-01-01',hours:2,text:'20240004,User 4,2024级'};
+  const invalid = importHoursBatch(db, admin, {...input,text:input.text+'\n99999999,不存在,2024级'});
+  assert.equal(invalid.imported,false);
+  assert.equal(db.one('SELECT COUNT(*) AS n FROM ledger').n,0);
+  assert.equal(importHoursBatch(db, admin, input).recorded,1);
+  assert.equal(db.one('SELECT recorded_by FROM ledger').recorded_by,admin.id);
+  assert.equal(importHoursBatch(db, admin, input).recorded,0);
+  assert.equal(importHoursBatch(db, office, {...input,title:'学工补录'}).recorded,1);
 });
 
 test('abnormal report accept/reject and batch decisions reject admin-only before any side effect', t => {
