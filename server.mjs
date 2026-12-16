@@ -70,7 +70,7 @@ try {
 
 // 演示数据只在 demo 库、且库为空时写入。正式库永不灌数。
 if (DATA_ENV === 'demo') {
-  const { seedDemo, DEMO_PASSWORD } = await import('./core/seed.mjs');
+  const { seedDemo, ensureCheckinDemo, DEMO_PASSWORD } = await import('./core/seed.mjs');
   const r = seedDemo(db);
   if (r.seeded) {
     // 账号与初始密码落到 data/ 下的文本文件：不在 HTTP 目录内，但管理员能找到。
@@ -90,6 +90,15 @@ if (DATA_ENV === 'demo') {
     }
     fs.writeFileSync(credFile, lines.join('\n'), 'utf8');
     console.log(`已写入演示数据：${r.accounts.length} 个账号。账号与初始密码见 ${credFile}`);
+  }
+
+  // 签到测试活动：无论库是否为空都幂等重建，保证线上每次部署后都有
+  // 一个「签到窗口正在进行」的活动可演示（线上沙箱库持久复用，seedDemo 只在首次执行）。
+  const ck = ensureCheckinDemo(db);
+  if (ck.ok) {
+    console.log(`已就绪签到测试活动 id=${ck.activityId}（签到/签退窗口相对本次启动时间）。`);
+  } else {
+    console.warn(`签到测试活动未就绪：${ck.reason}`);
   }
 }
 const BOOT = new Date().toISOString();

@@ -178,3 +178,66 @@ export function seedDemo(db, { password = DEMO_PASSWORD } = {}) {
     };
   });
 }
+
+// ── 签到测试活动 ──────────────────────────────────────────────────────
+// 一场签到窗口正在进行、且已录取学生的活动，供「现场签到/签退」功能演示。
+// 与 seedDemo 分开：seedDemo 只在库为空时执行一次，而线上沙箱数据库是持久复用的，
+// 第二次部署起 seedDemo 就跳过了，签到测试活动若放在里面会永远不出现。
+// 所以这里做成「幂等确保」——每次 demo 环境启动都调用：删掉旧的、按当前时间重建，
+// 让签到/签退窗口始终覆盖「启动之后的一小段时间」，保证任何时刻部署都能立即演示。
+
+const CHECKIN_TITLE = '【签到测试】现场签到演示';
+const CHECKIN_STUDENTS = [
+  { name: '林秋白', kind: 'worker' },
+  { name: '许照', kind: 'worker' },
+  { name: '邓意', kind: 'participant' }
+];
+
+/** 清理旧签到测试活动及其关联数据，返回被清理的活动 id（无则 null）。 */
+function clearCheckinDemo(db) {
+  const old = db.one('SELECT id FROM activities WHERE title = ?', CHECKIN_TITLE);
+  if (!old) return null;
+  db.run('DELETE FROM attendance_events WHERE activity_id = ?', old.id);
+  db.run('DELETE FROM enrollments WHERE activity_id = ?', old.id);
+  db.run("DELETE FROM audit_log WHERE action LIKE 'checkin.%' AND target_id = ?", old.id);
+  db.run('DELETE FROM activities WHERE id = ?', old.id);
+  db.run('DELETE FROM applications WHERE title = ?', CHECKIN_TITLE);
+  return old.id;
+}
+
+/** 幂等创建签到测试活动：开始 = 现在 - 40 分钟，结束 = 现在 + 30 分钟。 */
+export function ensureCheckinDemo(db) {
+  const owner = db.one("SELECT id FROM users WHERE student_no = '20240004'");
+  if (!owner) return { ok: false, reason: '找不到负责人账号 20240004' };
+
+  const at = nowIso();
+  clearCheckinDemo(db);
+
+  const ckStartUtc = new Date(Date.now() - 40 * 60 * 1000).toISOString();
+  const ckEndUtc = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+  const ckApp = db.run(
+    `INSERT INTO applications(owner_id, title, current_stage, version, created_at, updated_at)
+     VALUES(?, ?, 'published', 1, ?, ?)`,
+    owner.id, CHECKIN_TITLE, at, at
+  );
+  const ckActivityId = Number(db.run(
+    `INSERT INTO activities(application_id, owner_id, title, content, place, place_key, place_note,
+                            start_at, end_at, participant_capacity, status, version)
+     VALUES(?, ?, ?, '用于测试扫码签到与签退流程。', 'B205', 'b205-checkin', null,
+            ?, ?, 20, 'published', 1)`,
+    Number(ckApp.lastInsertRowid), owner.id, CHECKIN_TITLE, ckStartUtc, ckEndUtc
+  ).lastInsertRowid);
+
+  for (const s of CHECKIN_STUDENTS) {
+    const u = db.one('SELECT id FROM users WHERE name = ?', s.name);
+    if (!u) continue;
+    db.run(
+      `INSERT INTO enrollments(activity_id, student_id, kind, eligibility, status, submitted_at, effective_at, version)
+       VALUES(?, ?, ?, 'ok', 'admitted', ?, ?, 1)`,
+      ckActivityId, u.id, s.kind, at, at
+    );
+  }
+
+  return { ok: true, activityId: ckActivityId };
+}
