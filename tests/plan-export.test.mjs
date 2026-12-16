@@ -7,7 +7,7 @@ import { validatePlanForm } from '../modules/plan-form.mjs';
 
 const payload = {
   title: '校园绿化带除草与养护',
-  category: null,
+  category: 'campus_labor',
   contact_phone: '13800000000',
   background: '实践园杂草较多',
   content: '分三组轮换',
@@ -88,9 +88,9 @@ test('未知角色返回 null，不凭空造称呼', () => {
 
 test('表单校验后的 payload 能直接导出', () => {
   const { payload: p, errors } = validatePlanForm({
-    title: '测试活动', contact_phone: '13800000000', background: 'b', content: 'c',
+    title: '测试活动', category: 'campus_labor', contact_phone: '13800000000', background: 'b', content: 'c',
     process: 'p', start_at: '2027-01-12T09:00', end_at: '2027-01-12T12:00',
-    place: '场地', participant_capacity: 10,
+    place: '场地', guide_teacher_id: 7, participant_capacity: 10,
     posts: [{ name: '签到', duties: '核对', capacity: 1, hours: 1.5 }]
   });
   assert.deepEqual(errors, []);

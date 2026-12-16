@@ -17,6 +17,7 @@ function setup() {
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'student',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(2,'reviewer',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(3,'office',?)", AT);
+  db.run("UPDATE users SET role_type = 'teacher' WHERE id IN (2,3)");
   return db;
 }
 
@@ -24,7 +25,7 @@ const owner = { id: 1, name: '申请人' };
 const reviewer = { id: 2, name: '一级审核老师' };
 const office = { id: 3, name: '学工老师' };
 const stranger = { id: 4, name: '无关同学' };
-const payload = { title: '绿化养护', posts: [{ name: '现场引导', duties: '引导', capacity: 2, hours: 3 }] };
+const payload = { guide_teacher_id: 2, title: '绿化养护', posts: [{ name: '现场引导', duties: '引导', capacity: 2, hours: 3 }] };
 
 function submit(db, extra = {}) {
   return submitApplication(db, owner, {

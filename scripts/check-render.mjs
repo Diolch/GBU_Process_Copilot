@@ -17,6 +17,8 @@ const login = await fetch(`${base}/api/auth/login`, {
 });
 const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
 if (!cookie) { console.error('登录失败，拿不到会话'); process.exit(1); }
+const currentUser = (await (await fetch(`${base}/api/me`, { headers: { Cookie: cookie } })).json()).user;
+const canDecideReports = currentUser.roles.includes('office');
 
 let html = '';
 const fakeEl = {
@@ -142,15 +144,27 @@ const must = hash === '#/admin'
   ? {
     '管理台标题': html.includes('管理台'),
     '名册导入区存在': html.includes('名册导入') && html.includes('roster-import'),
-    '待核实申报区存在': html.includes('待核实的异常申报'),
-    '参与记录区存在': html.includes('参与记录与批准') && html.includes('rec-generate'),
-    '签到接入区存在': html.includes('签到接入') && html.includes('最近签到批次'),
-    '签到批次表存在': html.includes('最近签到批次'),
+    '管理员无异常审核区': !html.includes('待核实的异常申报'),
+    '管理员无参与记录操作': !html.includes('rec-generate'),
+    '管理员无劳动时补录': !html.includes('hours-import'),
+    '老师账号导入区存在': html.includes('老师账号导入') && html.includes('teacher-import'),
+    '管理员无劳动时导出': !html.includes('ex-grade'),
     '规则配置区存在': html.includes('规则配置') && html.includes('data-rule-save='),
     '未接入规则被标出': html.includes('未接入'),
     '未建清单仍如实列出': html.includes('尚未建设'),
     '无 undefined 泄漏': !html.includes('undefined'),
     '无 NaN 泄漏': !html.includes('NaN')
+  }
+  : hash === '#/apply'
+  ? {
+    '指导老师必填': html.includes('id="guide_teacher_id" required'),
+    '一级审核搜索按申请人角色显示': html.includes('id="reviewer-search"') === !currentUser.roles.some(r => ['reviewer','office','teacher'].includes(r)),
+    '页面正常渲染': !html.includes('页面没能加载') && !html.includes('undefined')
+  }
+  : hash === '#/admin/users/reviewers'
+  ? {
+    '学工权限操作入口': html.includes('data-office='),
+    '页面正常渲染': !html.includes('页面没能加载') && !html.includes('undefined')
   }
   : hash === '#/my/reports'
   ? {
@@ -167,10 +181,17 @@ const must = hash === '#/admin'
     '无 undefined 泄漏': !html.includes('undefined'),
     '无 NaN 泄漏': !html.includes('NaN')
   }
+  : hash === '#/reviews'
+  ? {
+    '待我审核标题': html.includes('<h1>待我审核</h1>'),
+    '劳动时审核区按角色显示': html.includes('id="office-hours"') === canDecideReports,
+    '异常申报核实区按角色显示': html.includes('异常申报（待核实）') === canDecideReports,
+    '无 undefined 泄漏': !html.includes('undefined'),
+    '无 NaN 泄漏': !html.includes('NaN')
+  }
   : {
     '岗位调剂区标题': html.includes('岗位调剂'),
     '异常申报区存在': html.includes('异常申报') && html.includes('rep-submit'),
-    '签到表导入区存在': html.includes('签到表导入') && html.includes('att-import'),
     '存在可操作按钮或状态表': html.includes('提出调剂') || html.includes('还没有发出过调剂'),
     '无 undefined 泄漏': !html.includes('undefined'),
     '无 NaN 泄漏': !html.includes('NaN')

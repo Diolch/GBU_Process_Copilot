@@ -22,8 +22,8 @@ function setup() {
   ensureRules(db, AT);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gbu-ev-'));
 
-  db.run("INSERT INTO users(id, student_no, name, password_hash, created_at) VALUES(1,'20240001','管理员','x',?)", AT);
-  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'admin',?)", AT);
+  db.run("INSERT INTO users(id, student_no, name, password_hash, created_at) VALUES(1,'20240001','学工','x',?)", AT);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'office',?)", AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(2,'20240002','负责人','数学 1 班','x',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(2,'owner',?)", AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(3,'20240003','学生甲','数学 1 班','x',?)", AT);
@@ -35,7 +35,7 @@ function setup() {
      VALUES(200,100,2,'绿化','B205','b205','2026-12-20T01:00:00.000Z','2026-12-20T04:00:00.000Z','published',1)`
   );
 
-  return { db, root, admin: { id: 1 }, owner: { id: 2 }, stu: { id: 3 }, other: { id: 4 } };
+  return { db, root, office: { id: 1 }, owner: { id: 2 }, stu: { id: 3 }, other: { id: 4 } };
 }
 
 const img = (mime = 'image/png', base64 = PNG, name = 'a.png') => ({ mime, base64, name });
@@ -113,42 +113,42 @@ test('文件真写到了目录里，且目录不在静态目录下', () => {
   assert.match(files[0], /^[0-9a-f]{24}\.png$/);
 });
 
-test('管理员通过后算出删图时刻（默认 60 分钟）', () => {
-  const { db, root, owner, admin } = setup();
+test('学工通过后算出删图时刻（默认 60 分钟）', () => {
+  const { db, root, owner, office } = setup();
   const r = createReport(db, root, owner, base());
-  const d = decideReport(db, root, admin, { reportId: r.reportId, action: 'accept' });
+  const d = decideReport(db, root, office, { reportId: r.reportId, action: 'accept' });
   assert.equal(d.status, 'accepted');
   const minutes = (Date.parse(d.deleteAfter) - Date.now()) / 60_000;
   assert.ok(minutes > 58 && minutes <= 61, `实际 ${minutes.toFixed(1)} 分钟`);
 });
 
 test('驳回必须写理由，且不排删图', () => {
-  const { db, root, owner, admin } = setup();
+  const { db, root, owner, office } = setup();
   const r = createReport(db, root, owner, base());
-  assert.throws(() => decideReport(db, root, admin, { reportId: r.reportId, action: 'reject' }), /必须写理由/);
-  const d = decideReport(db, root, admin, { reportId: r.reportId, action: 'reject', note: '现场照片看不出在场' });
+  assert.throws(() => decideReport(db, root, office, { reportId: r.reportId, action: 'reject' }), /必须写理由/);
+  const d = decideReport(db, root, office, { reportId: r.reportId, action: 'reject', note: '现场照片看不出在场' });
   assert.equal(d.status, 'rejected');
   assert.equal(d.deleteAfter, null);
 });
 
-test('只有管理员能审', () => {
+test('只有学工能审', () => {
   const { db, root, owner } = setup();
   const r = createReport(db, root, owner, base());
-  assert.throws(() => decideReport(db, root, owner, { reportId: r.reportId, action: 'accept' }), /只有管理员/);
+  assert.throws(() => decideReport(db, root, owner, { reportId: r.reportId, action: 'accept' }), /只有学工/);
 });
 
 test('同一份单子不能审两次', () => {
-  const { db, root, owner, admin } = setup();
+  const { db, root, owner, office } = setup();
   const r = createReport(db, root, owner, base());
-  decideReport(db, root, admin, { reportId: r.reportId, action: 'accept' });
-  assert.throws(() => decideReport(db, root, admin, { reportId: r.reportId, action: 'accept' }), /已经处理过/);
+  decideReport(db, root, office, { reportId: r.reportId, action: 'accept' });
+  assert.throws(() => decideReport(db, root, office, { reportId: r.reportId, action: 'accept' }), /已经处理过/);
 });
 
 test('审核通过一小时后：文件删掉、元数据留下、单子还在', () => {
-  const { db, root, owner, admin } = setup();
+  const { db, root, owner, office } = setup();
   db.run("UPDATE rules SET value = '0' WHERE key = 'evidence.delete_after_minutes'");
   const r = createReport(db, root, owner, base());
-  decideReport(db, root, admin, { reportId: r.reportId, action: 'accept' });
+  decideReport(db, root, office, { reportId: r.reportId, action: 'accept' });
 
   const dir = path.join(root, 'reports', String(r.reportId));
   assert.equal(fs.readdirSync(dir).length, 1, '删之前文件应在');
@@ -168,9 +168,9 @@ test('审核通过一小时后：文件删掉、元数据留下、单子还在',
 });
 
 test('没到点不删（提前一秒也不行）', () => {
-  const { db, root, owner, admin } = setup();
+  const { db, root, owner, office } = setup();
   const r = createReport(db, root, owner, base());
-  decideReport(db, root, admin, { reportId: r.reportId, action: 'accept' });
+  decideReport(db, root, office, { reportId: r.reportId, action: 'accept' });
   const removed = sweepEvidence(db, root, new Date(Date.now() + 59 * 60_000).toISOString());
   assert.equal(removed, 0);
   assert.equal(listEvidence(db, r.reportId).length, 1);
@@ -191,7 +191,7 @@ test('负责人能看自己活动的申报，别家负责人不能', () => {
   assert.throws(() => reportDetail(db, root, other, r.reportId), /与你无关/);
 });
 
-test('管理员不能自己提交申报（只负责核实）', () => {
-  const { db, root, admin } = setup();
-  assert.throws(() => createReport(db, root, admin, base()), /管理员只负责核实/);
+test('学工不能自己提交申报（只负责核实）', () => {
+  const { db, root, office } = setup();
+  assert.throws(() => createReport(db, root, office, base()), /学工只负责核实/);
 });

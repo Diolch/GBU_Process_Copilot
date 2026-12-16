@@ -1,0 +1,49 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+function context() {
+  const els = new Map();
+  const el = (id) => { if (!els.has(id)) els.set(id, { value:'', checked:false, handlers:{}, options:[], style:{}, addEventListener(k,f){this.handlers[k]=f;}, querySelectorAll(){return [];}}); return els.get(id); };
+  const c = vm.createContext({document:{getElementById:el}, esc:String, CATEGORIES:[], nowLocal:()=>'', localInput:v=>v||'', postRowHtml:()=>'<div>原岗位</div>', window:{addEventListener(){}}, state:{}, setTimeout, clearTimeout, fmtLocal:String});
+  return {c,el};
+}
+test('application main fields follow requested order with mandatory searchable teacher selectors',()=>{
+  const {c}=context();
+  vm.runInContext(src.slice(src.indexOf('function planFormHtml('),src.indexOf('/** 提交前先在本页')),c);
+  const html=vm.runInContext("planFormHtml({}, {reviewers:[{id:2,name:'张老师'}],teachers:[{id:2,name:'张老师'},{id:3,name:'李学工'}],showReviewer:true})",c);
+  const order=['for="title"','for="content"','for="process"','活动时间</h2>','for="place"','for="participant_capacity"','劳动岗位</h2>','for="contact_phone"','for="guide_teacher_id"','for="reviewer"'];
+  const positions=order.map(x=>html.indexOf(x));
+  assert.ok(positions.every((x,i)=>x>=0 && (!i||x>positions[i-1])));
+  assert.match(html,/id="guide_teacher_id" required/);
+  assert.match(html,/id="reviewer-search"/);
+  assert.match(html,/请选择一级审核人/);
+  assert.match(html,/李学工/);
+});
+test('reviewer defaults guide only one way; explicit guide is preserved and search filters',()=>{
+  const {c,el}=context();
+  const code=src.slice(src.indexOf('  const guide = document.getElementById'),src.indexOf("  const list = document.getElementById('post-list');"));
+  vm.runInContext(code,c);
+  const guide=el('guide_teacher_id'),reviewer=el('reviewer');
+  reviewer.value='2'; reviewer.handlers.change(); assert.equal(guide.value,'2');
+  guide.value='3'; guide.handlers.change(); assert.equal(reviewer.value,'2');
+  reviewer.value='4'; reviewer.handlers.change(); assert.equal(guide.value,'3');
+  reviewer.options=[{value:'',textContent:'请选择'},{value:'2',textContent:'张老师（202400002）'},{value:'3',textContent:'李学工（202400003）'}];
+  el('reviewer-search').handlers.input({target:{value:'202400003'}});
+  assert.equal(reviewer.options[1].hidden,true); assert.equal(reviewer.options[2].hidden,false);
+});
+test('select-all supports checking, clearing and partial-state indication',()=>{
+  const {c,el}=context();
+  const rows=[el('row1'),el('row2')]; c.app={querySelectorAll:()=>rows};
+  vm.runInContext(src.slice(src.indexOf('function bindSelectAll('),src.indexOf('function bindOfficeRecords(')),c);
+  vm.runInContext("bindSelectAll('all','rows')",c);
+  const all=el('all'); all.checked=true; all.handlers.change(); assert.ok(rows.every(x=>x.checked));
+  rows[0].checked=false; rows[0].handlers.change(); assert.equal(all.indeterminate,true);
+  all.checked=false; all.handlers.change(); assert.ok(rows.every(x=>!x.checked));
+});
+test('admin render no longer exposes labor-hour operations',()=>{
+  const admin=src.slice(src.indexOf('async function renderAdmin(message'),src.indexOf('async function renderAdminReport('));
+  for(const text of ['id="rec-approve"','id="hours-import"','id="ex-xlsx"',"api('/api/admin/records"]) assert.ok(!admin.includes(text),text);
+  assert.ok(src.includes('data-office='));
+});

@@ -53,6 +53,14 @@ function fmtLocal(v) {
 }
 
 const KIND_TEXT = { worker: '工作人员', participant: '参与者' };
+// 活动分类固定四项（与 core/migrations/014_categories.sql 对应）。
+const CATEGORIES = [
+  { code: 'venue_ops', name: '场馆运营维护' },
+  { code: 'social_practice', name: '社会文化实践' },
+  { code: 'campus_labor', name: '校园劳动' },
+  { code: 'other', name: '其他' }
+];
+const categoryName = (code) => CATEGORIES.find((c) => c.code === code)?.name ?? (code || '—');
 const STATUS_TEXT = {
   pending: '待处理', admitted: '已录取', waitlisted: '候补中',
   withdrawn: '已退出', rejected: '未录取', voided: '活动取消已作废'
@@ -134,6 +142,8 @@ function routeAllowed(parts, u) {
   const top = parts[0] ?? '';
   if (top === 'admin') return isAdmin(u);
   if (top === 'reviews') return canReviewUser(u);
+  // 异常申报详情：学工也要能看（在「待我审核」里点进去处理），管理员当然能看。
+  if (top === 'report') return canReviewUser(u) || isAdmin(u);
   // 消息是任何登录者都有的收件箱：管理员与审核员也会收到「你审的方案有新版本」这类通知。
   // 不能跟着下面的 my/* 一起限定为学生，否则导航上看得见、点进去被弹回首页。
   if (top === 'my' && parts[1] === 'messages') return true;
@@ -401,6 +411,22 @@ function readCsvFile(file) {
   });
 }
 
+/**
+ * 读名册/老师/劳动时这类「表格文件」：.xlsx 走 base64 交给服务端解析（读第一张表），
+ * .csv 按文本读（UTF-8 优先，失败退 GB18030，Excel 中文另存常见 GBK）。
+ * 返回 { kind: 'csv'|'xlsx', text, bufferBase64, label }。
+ */
+async function readTableFile(file) {
+  const name = file.name || '';
+  const isXlsx = /\.xlsx$/i.test(name) || file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (isXlsx) {
+    const base64 = await fileToBase64(file);
+    return { kind: 'xlsx', text: '', bufferBase64: base64, label: `${name}（Excel 第一张表）` };
+  }
+  const { text, encoding } = await readCsvFile(file);
+  return { kind: 'csv', text, bufferBase64: null, label: `${name}（按 ${encoding} 解码）` };
+}
+
 // ── 活动列表 ────────────────────────────────────────────────────────────
 async function renderActivities() {
   const { items } = await api('/api/activities');
@@ -515,8 +541,8 @@ async function renderActivityDetail(id, message = '', isError = false) {
         <li>在此页报名。参与者按顺序录取；工作人员按志愿分两轮录取。</li>
         <li>录取后，本页与「我的报名」会出现群入口，进群对接具体安排。</li>
         <li>按上面写的时间到场，完成<strong>签到</strong>；结束时完成<strong>签退</strong>。</li>
-        <li>签到签退都正常的，系统按岗位预设劳动时直接报管理员批准，你不需要操作。</li>
-        <li>没签到、没签退、加班或替班等情况，由负责人提交异常申报，管理员核实后才记录。</li>
+        <li>签到签退都正常的，系统按岗位预设劳动时直接报学工批准，你不需要操作。</li>
+        <li>没签到、没签退、加班或替班等情况，由负责人提交异常申报，学工核实后才记录。</li>
         <li>已记录的劳动时在「我的劳动时」查看，按活动、咖啡屋、劳动维护场地、学校统一发放分类累计。</li>
       </ol>
     </div>
@@ -877,41 +903,15 @@ function postRowHtml(i, p = {}) {
     </div>`;
 }
 
-function planFormHtml(p = {}, { reviewers = [], showReviewer = false } = {}) {
+function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReviewer = false } = {}) {
   const posts = Array.isArray(p.posts) && p.posts.length ? p.posts : [{}];
-  const reviewerOpts = reviewers.map((r) => {
-    const c = [r.email, r.wechat].filter(Boolean).join(' / ');
-    return `<option value="${r.id}">${esc(r.name)}${c ? `（${esc(c)}）` : '（未提供联系方式）'}</option>`;
-  }).join('');
-
+  const teacherOptions = (selected, list = teachers) => list.map((r) => `<option value="${r.id}" ${Number(selected) === r.id ? 'selected' : ''}>${esc(r.name)}${r.studentNo ? `（${esc(r.studentNo)}）` : ''}</option>`).join('');
+  const reviewerOpts = teacherOptions(p.reviewer_id, reviewers);
   return `
     <form id="plan-form" class="card">
       <label for="title">活动主题</label>
       <input id="title" maxlength="60" value="${esc(p.title ?? '')}">
       <div class="hint">一句话说清做什么，不要写「有意义的活动」这类看不出内容的话。</div>
-
-      <label for="contact_phone">联系电话</label>
-      <input id="contact_phone" maxlength="20" value="${esc(p.contact_phone ?? '')}">
-      <div class="hint">只给审核人员看，不会展示给学生。</div>
-
-      <label for="place">活动场地</label>
-      <input id="place" maxlength="40" value="${esc(p.place ?? '')}">
-      <div class="hint">填场地编号，如 B205；校外场地写具体地点。</div>
-
-      <label for="place_note">场地说明（选填）</label>
-      <input id="place_note" maxlength="120" placeholder="例如：东门进，三楼左转" value="${esc(p.place_note ?? '')}">
-
-      <div class="row">
-        <div style="flex:1"><label for="start_at">开始时间</label><input id="start_at" type="datetime-local" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
-        <div style="flex:1"><label for="end_at">结束时间</label><input id="end_at" type="datetime-local" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
-      </div>
-      <div class="hint" id="weekday-hint">时间按北京时间填写，界面上会显示对应的星期。</div>
-
-      <label for="participant_capacity">参与者名额</label>
-      <input id="participant_capacity" type="number" min="1" max="500" value="${Number(p.participant_capacity ?? 20)}">
-
-      <label for="background">活动背景与目的</label>
-      <textarea id="background" rows="3" maxlength="800">${esc(p.background ?? '')}</textarea>
 
       <label for="content">活动内容与形式</label>
       <textarea id="content" rows="3" maxlength="800">${esc(p.content ?? '')}</textarea>
@@ -924,18 +924,55 @@ function planFormHtml(p = {}, { reviewers = [], showReviewer = false } = {}) {
 11:45 签退解散">${esc(p.process ?? '')}</textarea>
       <div class="hint">按回车换行最稳；用分号、逗号或「→」分隔也能识别。必须包含集合、签到、签退、解散——签到签退决定劳动时能不能被认定。</div>
 
+      <h2>活动时间</h2>
+      <div class="row">
+        <div style="flex:1"><label for="start_at">开始时间</label><input id="start_at" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
+        <div style="flex:1"><label for="end_at">结束时间</label><input id="end_at" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
+      </div>
+      <div class="hint" id="weekday-hint">时间按北京时间填写，界面上会显示对应的星期。</div>
+
+      <label for="place">活动地址</label>
+      <input id="place" maxlength="40" value="${esc(p.place ?? '')}">
+      <div class="hint">填场地编号，如 B205；校外场地写具体地点。</div>
+
+      <label for="place_note">场地说明（选填）</label>
+      <input id="place_note" maxlength="120" placeholder="例如：东门进，三楼左转" value="${esc(p.place_note ?? '')}">
+
+      <label for="participant_capacity">参与人数</label>
+      <input id="participant_capacity" type="number" min="1" max="500" value="${Number(p.participant_capacity ?? 20)}">
+
       <h2>劳动岗位</h2>
       <div id="post-list">${posts.map((post, i) => postRowHtml(i, post)).join('')}</div>
       <p><button type="button" class="ghost" id="add-post">＋ 添加岗位</button></p>
 
+      <label for="contact_phone">联系电话</label>
+      <input id="contact_phone" maxlength="20" value="${esc(p.contact_phone ?? '')}">
+      <div class="hint">只给审核人员看，不会展示给学生。</div>
+
+      <label for="guide_teacher_id">指导老师（必填）</label>
+      <input id="guide-search" type="search" placeholder="搜索老师姓名或工号" aria-label="搜索指导老师">
+      <select id="guide_teacher_id" required><option value="">请选择指导老师</option>${teacherOptions(p.guide_teacher_id)}</select>
+      <div class="hint">默认与所选一级审核人相同；也可独立选择其他老师。</div>
+      ${showReviewer ? `
+        <label for="reviewer">一级审核人</label>
+        <input id="reviewer-search" type="search" placeholder="搜索老师姓名或工号" aria-label="搜索一级审核人">
+        <select id="reviewer"><option value="">请选择一级审核人</option>${reviewerOpts}</select>
+        <div class="hint">可选择全体老师（包括学工老师），不根据指导老师自动选择审核人。</div>` : ''}
+      <details style="margin-top:16px" ${p.category ? '' : 'open'}><summary>分类与补充信息（分类必选）</summary>
+      <label for="category">活动分类</label>
+      <select id="category">
+        <option value="">请选择分类</option>
+        ${CATEGORIES.map((c) => `<option value="${c.code}" ${p.category === c.code ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+      </select>
+      <div class="hint">四选一：场馆运营维护、社会文化实践、校园劳动、其他。</div>
+
+      <label for="background">活动背景与目的</label>
+      <textarea id="background" rows="3" maxlength="800">${esc(p.background ?? '')}</textarea>
+
       <label for="safety">安全与应急（选填）</label>
       <textarea id="safety" rows="2" maxlength="600">${esc(p.safety ?? '')}</textarea>
 
-      ${showReviewer ? `
-        <label for="reviewer">一级审核人</label>
-        <select id="reviewer">${reviewerOpts || '<option value="">暂无可用审核人</option>'}</select>
-        <div class="hint">提交后由这一位先审。可在提交前先与他沟通方案。</div>` : ''}
-
+      </details>
       <div class="row" style="margin-top:16px">
         <button type="submit" id="submit-plan">保存并提交</button>
         <button type="button" class="ghost" id="save-draft">存为草稿</button>
@@ -946,6 +983,7 @@ function planFormHtml(p = {}, { reviewers = [], showReviewer = false } = {}) {
 
 /** 提交前先在本页挡住明显错误：少一次往返，也避免把「时间填反」当业务错误报。 */
 function checkSchedule(root) {
+  if (!root.querySelector('#guide_teacher_id')?.value) return '请选择指导老师';
   const start = root.querySelector('#start_at')?.value;
   const end = root.querySelector('#end_at')?.value;
   if (!start || !end) return '请填写开始时间与结束时间';
@@ -965,6 +1003,9 @@ function readPlanForm(root) {
   }));
   return {
     title: root.querySelector('#title').value.trim(),
+    category: root.querySelector('#category')?.value || null,
+    guide_teacher_id: Number(root.querySelector('#guide_teacher_id')?.value) || null,
+    reviewer_id: Number(root.querySelector('#reviewer')?.value) || null,
     contact_phone: root.querySelector('#contact_phone').value.trim(),
     place: root.querySelector('#place').value.trim(),
     place_note: root.querySelector('#place_note').value.trim() || null,
@@ -983,6 +1024,19 @@ function readPlanForm(root) {
 function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
   const form = document.getElementById('plan-form');
   if (!form) return;
+  const guide = document.getElementById('guide_teacher_id');
+  const reviewer = document.getElementById('reviewer');
+  let guideIsManual = Boolean(guide?.value && guide.value !== reviewer?.value);
+  guide?.addEventListener('change', () => { guideIsManual = Boolean(guide.value); });
+  reviewer?.addEventListener('change', () => {
+    if (guide && !guideIsManual) guide.value = reviewer.value;
+  });
+  for (const [searchId, select] of [['reviewer-search', reviewer], ['guide-search', guide]]) {
+    document.getElementById(searchId)?.addEventListener('input', (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      for (const option of select?.options ?? []) option.hidden = Boolean(option.value && !option.textContent.toLowerCase().includes(q));
+    });
+  }
   const list = document.getElementById('post-list');
   let rowCount = list.querySelectorAll('.post-row').length;
 
@@ -1086,6 +1140,7 @@ function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
 
 // ── 申请活动（新建） ────────────────────────────────────────────────────
 async function renderApplyForm(message = '', isError = false) {
+  const { items: teachers } = await api('/api/staff');
   let reviewers = [];
   try { ({ items: reviewers } = await api('/api/reviewers')); } catch { /* 无审核人时提示 */ }
 
@@ -1096,10 +1151,10 @@ async function renderApplyForm(message = '', isError = false) {
     ${notice(message, isError ? 'error' : '')}
     ${backLink('#/my/applications', '我的申请')}
     <h1>申请活动</h1>
-    <p class="muted">提交后你会成为该活动的负责人。${isReviewExempt(state.user) ? '本账号提交后免审核，可直接进入发布流程。' : isTeachingStaff(state.user) ? '教师申报由学工审核，通过后才能发布。' : '方案先经一级审核、再经学工审核，通过后才能发布。'}</p>
+    <p class="muted">审核通过后你会成为该活动的负责人。${isReviewExempt(state.user) ? '本账号提交后免审核，可直接进入发布流程。' : isTeachingStaff(state.user) ? '教师申报由学工审核，通过后才能发布。' : '方案先经一级审核、再经学工审核，通过后才能发布。'}</p>
     ${draft?.payload ? `<div class="notice">已恢复 ${shortTime(draft.updatedAt)} 保存的草稿。如果要重新填写，点下面的「清除草稿」。</div>` : ''}
     ${draft?.payload ? '<p><button class="ghost tiny" id="clear-draft">清除草稿</button></p>' : ''}
-    ${planFormHtml(draft?.payload ?? {}, { reviewers, showReviewer: !isTeachingStaff(state.user) })}`, 'applications');
+    ${planFormHtml(draft?.payload ?? {}, { reviewers, teachers, showReviewer: !isTeachingStaff(state.user) })}`, 'applications');
   bindLogout();
 
   const clearBtn = document.getElementById('clear-draft');
@@ -1430,7 +1485,7 @@ async function renderResubmitForm(id, message = '', isError = false) {
     <p class="muted">改完提交后，仍回到被打回的那一关，由原审核人继续处理。</p>
     ${draftUsable ? `<div class="notice">已恢复 ${shortTime(draft.updatedAt)} 保存的修改草稿（晚于当前方案版本）。</div>` : ''}
     ${draftIgnored ? `<div class="notice">发现 ${shortTime(draft.updatedAt)} 的旧草稿，早于当前方案版本，已忽略，按当前方案打开。</div>` : ''}
-    ${planFormHtml(draftUsable ? draft.payload : (item.payload ?? {}), { showReviewer: false })}`, 'applications');
+    ${planFormHtml(draftUsable ? draft.payload : (item.payload ?? {}), { teachers: (await api('/api/staff')).items, showReviewer: false })}`, 'applications');
   bindLogout();
 
   const reCtl = bindPlanForm({ applicationId: id });
@@ -1492,8 +1547,8 @@ async function renderRevisionForm(id, message = '', isError = false) {
         <label for="rnote">场地说明（选填）</label>
         <input id="rnote" maxlength="120" value="${esc(p.place_note ?? '')}">
         <div class="row">
-          <div style="flex:1"><label for="rstart">开始时间</label><input id="rstart" type="datetime-local" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
-          <div style="flex:1"><label for="rend">结束时间</label><input id="rend" type="datetime-local" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
+          <div style="flex:1"><label for="rstart">开始时间</label><input id="rstart" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
+          <div style="flex:1"><label for="rend">结束时间</label><input id="rend" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
         </div>
         <div class="hint" id="rev-hint">时间按北京时间填写；结束必须晚于开始。</div>
         <div style="margin-top:16px"><button type="submit">提交修改稿</button></div>
@@ -1557,7 +1612,7 @@ async function renderRevisionForm(id, message = '', isError = false) {
     ${backLink(`#/my/applications/${id}`, '申请详情')}
     <h1>修改方案</h1>
     <p class="muted">活动还没发布，内容可以整体改。提交后按申报身份重新处理审核流程。</p>
-    ${planFormHtml(p, { showReviewer: false })}`, 'applications');
+    ${planFormHtml(p, { teachers: (await api('/api/staff')).items, showReviewer: false })}`, 'applications');
   bindLogout();
 
   const ctl = bindPlanForm({ applicationId: id });
@@ -1582,9 +1637,66 @@ async function renderRevisionForm(id, message = '', isError = false) {
   });
 }
 
+// 学工专属劳动时审核；与活动方案审核分区，不能由管理员角色替代。
+async function officeRecordsHtml() {
+  if (!state.user.roles.includes('office')) return '';
+  const [{items: activities}, {items: records}] = await Promise.all([
+    api('/api/admin/records/activities'), api('/api/admin/records?status=submitted')
+  ]);
+  return `<section id="office-hours"><h2>活动结束后劳动时审核</h2>
+    <p class="muted">由学工核对并批准。选择已结束活动生成记录草案，再勾选审核；每批最多 500 条。</p>
+    <div class="row"><select id="office-activity"><option value="">请选择已结束活动</option>${activities.map(a => `<option value="${a.activityId}">${esc(a.title)}（${esc(a.endText)}）</option>`).join('')}</select>
+      <button id="office-generate">生成记录草案</button></div>
+    ${records.length ? `<table><thead><tr><th><label><input id="office-record-all" type="checkbox" style="width:auto"> 全选</label></th><th>学生</th><th>活动 / 岗位</th><th>建议劳动时</th></tr></thead>
+      <tbody>${records.map(r => `<tr><td><input type="checkbox" data-office-record="${r.participationId}" style="width:auto"></td><td>${esc(r.name)}<div class="tiny muted">${esc(r.studentNo)}</div></td><td>${esc(r.activityTitle)} / ${esc(r.postName ?? '—')}${r.abnormalNote ? `<div class="tiny warn">${esc(r.abnormalNote)}</div>` : ''}</td><td>${hoursText(r.suggestedMinutes)}</td></tr>`).join('')}</tbody></table>
+      <button id="office-approve">批准勾选的劳动时</button>` : '<div class="empty">没有待批准的劳动时记录。</div>'}</section>`;
+}
+
+function bindSelectAll(id, selector) {
+  const all = document.getElementById(id);
+  if (!all) return;
+  const rows = () => [...app.querySelectorAll(selector)];
+  all.addEventListener('change', () => { all.indeterminate = false; rows().forEach(el => { el.checked = all.checked; }); });
+  rows().forEach(el => el.addEventListener('change', () => {
+    const items = rows();
+    all.checked = items.length > 0 && items.every(x => x.checked);
+    all.indeterminate = items.some(x => x.checked) && !all.checked;
+  }));
+}
+
+function bindOfficeRecords() {
+  bindSelectAll('office-record-all', '[data-office-record]');
+  document.getElementById('office-generate')?.addEventListener('click', async () => {
+    const activityId = Number(document.getElementById('office-activity')?.value);
+    if (!activityId) { await renderReviews('请选择已结束活动。', true); return; }
+    try {
+      const r = await api('/api/admin/records/generate', {method:'POST',body:{activityId}});
+      await renderReviews(`记录草案已生成：新增 ${r.created} 条，保留 ${r.kept} 条。`);
+    } catch (err) { await renderReviews(err.message, true); }
+  });
+  const approve = document.getElementById('office-approve');
+  approve?.addEventListener('click', () => armConfirm(approve, '再点一次确认批准', async () => {
+    const participationIds = [...app.querySelectorAll('[data-office-record]')].filter(x=>x.checked).map(x=>Number(x.dataset.officeRecord));
+    if (!participationIds.length || participationIds.length > 500) { await renderReviews('请选择 1～500 条记录。',true); return; }
+    try {
+      const r = await api('/api/admin/records/approve', {method:'POST',body:{participationIds}});
+      await renderReviews(`已批准并记录 ${r.approved} 条劳动时。`);
+    } catch (err) { await renderReviews(err.message,true); }
+  }));
+}
+
 // ── 待我审核 ────────────────────────────────────────────────────────────
 async function renderReviews(message = '', isError = false) {
   const { items } = await api('/api/reviews/pending');
+  const officeHours = await officeRecordsHtml();
+
+  // 学工/管理员还要处理异常申报（标注为「异常申报」，与「活动审批」区分开）
+  let pendingReports = [];
+  const canDecide = state.user.roles.includes('office');
+  if (canDecide) {
+    try { ({ items: pendingReports } = await api('/api/admin/reports?status=pending')); } catch { pendingReports = []; }
+  }
+
   const cards = items.map((it) => `
     <div class="card">
       <div class="spread">
@@ -1595,12 +1707,67 @@ async function renderReviews(message = '', isError = false) {
       <p style="margin:8px 0 0"><a href="#/reviews/${it.application_id}">查看方案并处理 →</a></p>
     </div>`).join('');
 
+  // 异常申报待办：可勾选批量处理
+  const reportRows = pendingReports.map((r) => `
+    <tr>
+      <td><input type="checkbox" data-report-id="${r.reportId}" style="width:auto"></td>
+      <td><strong>${esc(r.activityTitle ?? '—')}</strong>
+        <div class="tiny muted"><span class="badge warn">异常申报</span> ${esc(r.typeText ?? '')}</div></td>
+      <td>${esc(r.submittedByName ?? '')}</td>
+      <td>${esc(r.people?.length ?? 0)} 人</td>
+      <td><a href="#/report/${r.reportId}">查看详情 →</a></td>
+    </tr>`).join('');
+
+  const reportsBlock = canDecide ? `
+    <h2 style="margin-top:24px">异常申报（待核实）</h2>
+    <p class="muted">这些是负责人提交的<strong>异常申报</strong>（漏签到、加班、替班等），不是活动审批。
+      勾选后可批量「通过」或「驳回」。通过会按核实结果记录劳动时。</p>
+    ${pendingReports.length
+      ? `<div class="card" style="overflow-x:auto">
+          <table>
+            <thead><tr><th><label><input id="report-select-all" type="checkbox" style="width:auto"> 全选</label></th><th>活动 / 类型</th><th>提交人</th><th>涉及</th><th>操作</th></tr></thead>
+            <tbody>${reportRows}</tbody>
+          </table>
+          <div class="row" style="margin-top:12px">
+            <button id="batch-accept" class="danger">批量通过</button>
+            <button id="batch-reject" class="ghost">批量驳回</button>
+            <input id="batch-note" class="tiny" placeholder="驳回原因（批量驳回时必填）" style="min-width:220px">
+          </div>
+        </div>`
+      : '<div class="empty">目前没有待核实的异常申报。</div>'}`
+    : '';
+
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
     <h1>待我审核</h1>
     <p class="muted">点开一份申请查看完整方案：背景、内容、流程、岗位与劳动时、申请人联系方式。看完再决定通过、打回或终止。</p>
-    ${cards || '<div class="empty">目前没有待你处理的申请。</div>'}`, 'reviews');
+    ${cards || '<div class="empty">目前没有待你处理的申请。</div>'}
+    ${reportsBlock}
+    ${officeHours}`, 'reviews');
   bindLogout();
+  bindOfficeRecords();
+  bindSelectAll('report-select-all', '[data-report-id]');
+
+  // 异常申报批量审核
+  const batchAccept = document.getElementById('batch-accept');
+  const batchReject = document.getElementById('batch-reject');
+  const batchNote = document.getElementById('batch-note');
+  const checkedIds = () => [...document.querySelectorAll('[data-report-id]:checked')].map((c) => Number(c.dataset.reportId));
+
+  const doBatch = async (action) => {
+    const ids = checkedIds();
+    if (ids.length === 0) { await renderReviews('先勾选要处理的异常申报。', true); return; }
+    const note = batchNote?.value.trim() ?? '';
+    if (action === 'reject' && !note) { await renderReviews('批量驳回必须写原因。', true); return; }
+    try {
+      await api('/api/reports/decision/batch', { method: 'POST', body: { reportIds: ids, action, note: note || null } });
+      await renderReviews(`已${action === 'accept' ? '通过' : '驳回'} ${ids.length} 份异常申报。`);
+    } catch (err) {
+      await renderReviews(`批量处理失败：${err.message}`, true);
+    }
+  };
+  if (batchAccept) batchAccept.addEventListener('click', () => doBatch('accept'));
+  if (batchReject) batchReject.addEventListener('click', () => doBatch('reject'));
 }
 
 // ── 我的负责：活动列表 ──────────────────────────────────────────────────
@@ -1802,7 +1969,7 @@ async function renderManageDetail(id, message = '', isError = false) {
             <select data-post="${w.enrollmentId}">${opts}</select>
           </label>
           <label class="tiny">答复截止
-            <input type="datetime-local" data-deadline="${w.enrollmentId}"
+            <input type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" data-deadline="${w.enrollmentId}"
               value="${first.suggestedDeadlineInput ?? ''}" max="${first.deadlineMaxInput ?? ''}">
           </label>
         </div>
@@ -2139,8 +2306,8 @@ async function renderManageDetail(id, message = '', isError = false) {
           <label for="rep-people">涉及的人（可多选，按住 Ctrl 或 Shift）</label>
           <select id="rep-people" multiple size="6">${personOptions}</select>
           <div class="row" style="margin-top:10px">
-            <label class="tiny">实际开始<input type="datetime-local" id="rep-ps" value="${draft.periodStart}"></label>
-            <label class="tiny">实际结束<input type="datetime-local" id="rep-pe" value="${draft.periodEnd}"></label>
+            <label class="tiny">实际开始<input type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" id="rep-ps" value="${draft.periodStart}"></label>
+            <label class="tiny">实际结束<input type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" id="rep-pe" value="${draft.periodEnd}"></label>
           </div>`;
       }
       if (type === 'substitute') {
@@ -2345,7 +2512,8 @@ async function renderAdminUsers(scope = 'all', message = '', isError = false) {
       <td>${esc(u.roleText || '—')}</td>
       <td>${u.className ? esc(u.className) : '—'}</td>
       <td>${statusText(u.status)}</td>
-      <td><button class="ghost tiny" data-reset-pw="${u.id}">重置为初始密码</button></td>
+      <td><button class="ghost tiny" data-reset-pw="${u.id}">重置为初始密码</button>
+        ${scope === 'reviewers' && u.isTeacher === true ? `<button class="ghost tiny" data-office="${u.id}" data-enabled="${!u.roles?.includes('office')}">${u.roles?.includes('office') ? '撤销学工权限' : '授予学工权限'}</button>` : ''}</td>
     </tr>`).join('');
 
   app.innerHTML = layout(`
@@ -2364,6 +2532,13 @@ async function renderAdminUsers(scope = 'all', message = '', isError = false) {
     </div>`, 'admin');
 
   bindLogout();
+
+  app.querySelectorAll('[data-office]').forEach((btn) => btn.addEventListener('click', () => armConfirm(btn, '再点一次确认权限变更', async () => {
+    try {
+      await api(`/api/admin/users/${btn.dataset.office}/office`, { method: 'POST', body: { enabled: btn.dataset.enabled === 'true' } });
+      await renderAdminUsers(scope, '学工权限已更新；一级审核权限保留。');
+    } catch (err) { await renderAdminUsers(scope, err.message, true); }
+  })));
 
   // 重置交互：点「重置为初始密码」后，在该行下方展开一个醒目的确认条，
   // 由用户点「确认重置」才真正提交。确认条独立呈现，不挤占按钮本身的位置。
@@ -2429,21 +2604,6 @@ async function renderAdmin(message = '', isError = false) {
       : `<div class="card" style="flex:1;min-width:130px">${inner}</div>`;
   };
 
-  let pendingReports = [];
-  try { ({ items: pendingReports } = await api('/api/admin/reports?status=pending')); } catch { pendingReports = []; }
-
-  let endedActivities = [];
-  let pendingRecords = [];
-  try {
-    ({ items: endedActivities } = await api('/api/admin/records/activities'));
-    ({ items: pendingRecords } = await api('/api/admin/records?status=submitted'));
-  } catch { /* 读不到就显示空，不阻断整页 */ }
-
-  let ingest = { batches: [], unmapped: 0, conflicts: 0 };
-  try {
-    ingest = await api('/api/admin/ingest/status');
-  } catch { /* 同上 */ }
-
   let rules = [];
   try { ({ items: rules } = await api('/api/admin/rules')); } catch { rules = []; }
 
@@ -2463,7 +2623,6 @@ async function renderAdmin(message = '', isError = false) {
           <strong>${esc(r.label)}</strong>
           ${r.used ? '' : '<span class="badge warn" style="margin-left:6px">未接入</span>'}
           <div class="tiny muted">${esc(r.hint || '')}</div>
-          ${r.source ? `<div class="tiny muted">依据：${esc(r.source)}</div>` : ''}
           ${r.note ? `<div class="tiny muted">${esc(r.note)}</div>` : ''}
         </td>
         <td>${input}</td>
@@ -2487,133 +2646,6 @@ async function renderAdmin(message = '', isError = false) {
       <p class="tiny muted" style="margin-bottom:0">「已确认」表示有依据并已被人核对过；「产品默认」是我们定的值，学校可以改；「待确认」是还没定，值为空。</p>
     </div>`;
 
-  const ingestBatchRows = ingest.batches.map((b) => `
-    <tr>
-      <td>${esc(b.receivedAtText)}</td>
-      <td>${esc(b.source)}</td>
-      <td>${b.total}</td>
-      <td>${b.accepted}</td>
-      <td>${b.duplicated}</td>
-      <td>${b.stale}</td>
-      <td>${b.rejected}</td>
-      <td>${b.conflicted ? `<span class="badge warn">${b.conflicted}</span>` : 0}</td>
-    </tr>`).join('');
-
-  const ingestBlock = `
-    <p class="muted">签到事实通过两条路进来：现场扫码（学生手机签）、签到表导入（管理员补录历史数据）。
-      收到不等于认定：这里只收事实，要不要算劳动时仍走下面「参与记录与批准」。</p>
-    <div class="card">
-      <h3>最近签到批次</h3>
-      ${ingest.batches.length
-    ? `<table><thead><tr><th>收到时间</th><th>来源</th><th>总数</th><th>收下</th><th>重复</th><th>旧版本</th><th>拒收</th><th>冲突</th></tr></thead>
-         <tbody>${ingestBatchRows}</tbody></table>`
-    : '<p class="tiny muted">还没有收到过签到数据。</p>'}
-      <div class="row" style="margin-top:10px">
-        <span class="tiny">尚未匹配到学生的记录：<strong>${ingest.unmapped}</strong> 条</span>
-        <span class="tiny">同版本内容冲突：<strong>${ingest.conflicts}</strong> 条</span>
-        ${ingest.unmapped > 0 ? '<button class="ghost tiny" id="ingest-remap">按现有名册再匹配一次</button>' : ''}
-      </div>
-      <p class="tiny muted" style="margin-bottom:0">学号对不上的记录不会丢，原样留着；学生补进名册后点上面这个按钮就能归位。</p>
-    </div>
-    <div class="card">
-      <h3>签到表导入（补录历史数据）</h3>
-      <p class="muted">网站上线前已有的纸质签到表，在这里按活动补录。选一个活动，再把签到表录成三列：
-        学号、类型（签到／签退）、时间。时间可以只写 <code>08:55</code>，日期自动取活动当天。</p>
-      <div class="row">
-        <label class="tiny">活动
-          <select id="att-activity" style="min-width:280px">
-            ${endedActivities.length
-    ? endedActivities.map((a) => `<option value="${a.activityId}">${esc(a.title)}（${esc(a.endText)}）</option>`).join('')
-    : '<option value="">没有已结束的活动</option>'}
-          </select>
-        </label>
-      </div>
-      <input type="file" id="att-file" accept=".csv,text/csv">
-      <label for="att-text" style="margin-top:10px">或直接粘贴（含表头也可）</label>
-      <textarea id="att-text" rows="6" placeholder="学号,类型,时间&#10;20240003,签到,08:55&#10;20240003,签退,12:00"></textarea>
-      <div class="row" style="margin-top:10px">
-        <button class="ghost" id="att-preview">先看会导入什么</button>
-        <button id="att-import" ${endedActivities.length ? '' : 'disabled'}>导入签到表</button>
-      </div>
-      <div id="att-result" style="margin-top:12px"></div>
-      <p class="tiny muted" style="margin-bottom:0">整份一起校验：只要有一行不合格，整份都不导入。
-        漏掉一行就等于一个人少算劳动时，而他自己不会知道被漏了。</p>
-    </div>`;
-
-  const recordRows = pendingRecords.map((r) => `
-    <tr>
-      <td><input type="checkbox" data-record="${r.participationId}" style="width:auto"></td>
-      <td>${esc(r.name)}<div class="tiny muted">${esc(r.studentNo ?? '')}${r.className ? ` · ${esc(r.className)}` : ''}</div></td>
-      <td>${esc(r.activityTitle)}<div class="tiny muted">${esc(r.postName ?? '—')} · ${esc(r.occurredOn)}</div></td>
-      <td>${hoursText(r.suggestedMinutes)}${r.abnormal ? `<div class="tiny muted">${esc(r.abnormalNote ?? '异常')}</div>` : ''}</td>
-    </tr>`).join('');
-
-  const exportBlock = `
-    <p class="muted">只导出已正式记录的条目（批准过的），待审、退回不在内。范围可以任意组合，都不选就是全校。</p>
-    <div class="card">
-      <div class="row">
-        <label class="tiny">学年<input id="ex-year" placeholder="如 2026-2027" style="max-width:150px"></label>
-        <label class="tiny">班级<input id="ex-class" placeholder="留空=全部" style="max-width:150px"></label>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <label class="tiny">活动
-          <select id="ex-activity" style="min-width:220px">
-            <option value="">全部活动</option>
-            ${endedActivities.map((a) => `<option value="${a.activityId}">${esc(a.title)}（${esc(a.endText)}）</option>`).join('')}
-          </select>
-        </label>
-        <label class="tiny">来源
-          <select id="ex-source" style="min-width:150px">
-            <option value="">全部来源</option>
-            <option value="activity">活动</option>
-            <option value="cafe">咖啡厅</option>
-            <option value="venue">场馆</option>
-            <option value="school_batch">学校统一发放</option>
-          </select>
-        </label>
-      </div>
-      <div class="row" style="margin-top:12px">
-        <button id="ex-xlsx">导出 Excel（一份文件，两张表）</button>
-        <button id="ex-summary" class="ghost">导出汇总（CSV）</button>
-        <button id="ex-detail" class="ghost">导出明细（CSV）</button>
-      </div>
-      <p class="tiny muted" style="margin-bottom:0">Excel 版把汇总与明细放进同一个文件的两张表，交上去只需发一个附件；
-        CSV 带 BOM，Excel 直接打开不乱码，但一个 CSV 只能是一张表，所以分两次导。</p>
-    </div>`;
-
-  const recordsBlock = `
-    <p class="muted">活动结束后生成草案：每人一行，建议值＝岗位预设劳动时。缺席按已认可的异常申报记 0。
-      批准后才写入正式记录，学生端才看得到。</p>
-    <div class="card">
-      <div class="row">
-        <select id="rec-activity" style="min-width:280px">
-          ${endedActivities.length
-    ? endedActivities.map((a) => `<option value="${a.activityId}">${esc(a.title)}（${esc(a.endText)}）</option>`).join('')
-    : '<option value="">没有已结束的活动</option>'}
-        </select>
-        <button id="rec-generate" ${endedActivities.length ? '' : 'disabled'}>生成记录草案</button>
-      </div>
-      <p class="tiny muted" style="margin:6px 0 0">只生成工作人员的记录。参与者不自动获得劳动时——要拿只能由负责人在活动页提交异常申报，管理员核实后记录。</p>
-    </div>
-    ${pendingRecords.length ? `
-      <table><thead><tr><th></th><th>学生</th><th>活动 / 岗位</th><th>建议值</th></tr></thead>
-        <tbody>${recordRows}</tbody></table>
-      <div class="row" style="margin-top:10px">
-        <button id="rec-approve">批准勾选的记录</button>
-        <span class="tiny muted">批准即写入正式记录，之后学生端「我的劳动时」可见。</span>
-      </div>`
-    : '<p class="tiny muted">没有待批准的记录。</p>'}`;
-  const pendingCards = pendingReports.map((r) => `
-    <div class="card">
-      <div class="spread">
-        <div><strong>${esc(r.typeText)}</strong>
-          <span class="tiny muted">${esc(r.activityTitle ?? '')}</span></div>
-        <span class="badge warn">待核实</span>
-      </div>
-      <div class="tiny muted">涉及 ${r.people.map((p) => esc(p.name)).join('、')} · ${esc(r.submittedByName ?? '')} 提交于 ${shortTime(r.submittedAt)}</div>
-      <p style="margin:8px 0 0"><a href="#/admin/reports/${r.reportId}">查看说明与图片并处理 →</a></p>
-    </div>`).join('');
-
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
     <h1>管理台</h1>
@@ -2627,36 +2659,34 @@ async function renderAdmin(message = '', isError = false) {
       ${stat('已发布', data.activitiesPublished)}
       ${stat('待审核节点', data.pendingReviews)}
     </div>
-    <div class="row" style="align-items:stretch">
-      ${stat('劳动时记录', data.ledgerRecords)}
-      ${stat('待处理申报', data.pendingReports)}
-    </div>
-
-    <h2>待核实的异常申报</h2>
-    ${pendingCards || '<p class="tiny muted">没有待处理的申报。</p>'}
-
-    <h2>签到接入</h2>
-    ${ingestBlock}
-
-    <h2>参与记录与批准</h2>
-    ${recordsBlock}
-
-    <h2>导出</h2>
-    ${exportBlock}
-
     <h2>名册导入</h2>
     <div class="card">
-      <p class="muted">CSV 三列：姓名、学号、班级，学号八位数字。任何一行不合格，整份都不导入——
-        半份名册比没有名册更难查。已有学号只更新姓名与班级，不重置密码、不改账号状态。</p>
-      <input type="file" id="roster-file" accept=".csv,text/csv">
+      <p class="muted">五列：姓名、学号（八位数字）、年级、班级、性别。支持 <code>.csv</code> 与 <code>.xlsx</code>。
+        任何一行不合格，整份都不导入——半份名册比没有名册更难查。已有学号只更新基本信息，不重置密码、不改账号状态。</p>
+      <input type="file" id="roster-file" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
       <div class="tiny muted" id="roster-enc" style="margin-top:4px"></div>
-      <label for="roster-text" style="margin-top:10px">或直接粘贴（含表头也可）</label>
-      <textarea id="roster-text" rows="6" placeholder="姓名,学号,班级&#10;张三,20240011,数学 1 班"></textarea>
+      <label for="roster-text" style="margin-top:10px">或直接粘贴（含表头也可，逗号分隔）</label>
+      <textarea id="roster-text" rows="6" placeholder="姓名,学号,年级,班级,性别&#10;张三,20240011,2024级,数学 1 班,男"></textarea>
       <div class="row" style="margin-top:10px">
         <button class="ghost" id="roster-preview">先看会改什么</button>
         <button id="roster-import">导入名册</button>
       </div>
       <div id="roster-result" style="margin-top:12px"></div>
+    </div>
+
+    <h2>老师账号导入</h2>
+    <div class="card">
+      <p class="muted">老师工号九位数字（区别于学生八位学号）。两列：工号、姓名；第三列填「学工」则同时授学工审核权限。
+        支持 <code>.csv</code> 与 <code>.xlsx</code>。导入即授予一级审核（reviewer）角色。</p>
+      <input type="file" id="teacher-file" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+      <div class="tiny muted" id="teacher-enc" style="margin-top:4px"></div>
+      <label for="teacher-text" style="margin-top:10px">或直接粘贴（含表头也可）</label>
+      <textarea id="teacher-text" rows="6" placeholder="工号,姓名,权限&#10;202400002,李老师&#10;202400003,王学工,学工"></textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost" id="teacher-preview">先看会改什么</button>
+        <button id="teacher-import">导入老师</button>
+      </div>
+      <div id="teacher-result" style="margin-top:12px"></div>
     </div>
 
     <h2>规则配置</h2>
@@ -2676,21 +2706,25 @@ async function renderAdmin(message = '', isError = false) {
   const fileEl = document.getElementById('roster-file');
   const textEl = document.getElementById('roster-text');
   const encEl = document.getElementById('roster-enc');
+  let rosterBuffer = null; // xlsx 的 base64，选了文件就带上；清空 textarea 则走粘贴
   if (fileEl) {
     fileEl.addEventListener('change', async () => {
       const f = fileEl.files?.[0];
-      if (!f) return;
-      const buf = await f.arrayBuffer();
-      let encoding = 'UTF-8';
-      let text;
+      if (!f) { rosterBuffer = null; return; }
       try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-      } catch {
-        text = new TextDecoder('gb18030').decode(buf);
-        encoding = 'GB18030（Excel 默认另存的编码）';
+        const r = await readTableFile(f);
+        rosterBuffer = r.bufferBase64;
+        if (r.kind === 'xlsx') {
+          textEl.value = '';
+          if (encEl) encEl.textContent = `已读入 ${r.label}，将交给系统解析。`;
+        } else {
+          textEl.value = r.text;
+          if (encEl) encEl.textContent = `已读入 ${r.label}，${r.text.split('\n').filter((l) => l.trim()).length} 行。`;
+        }
+      } catch (err) {
+        rosterBuffer = null;
+        if (encEl) encEl.textContent = err.message;
       }
-      textEl.value = text;
-      if (encEl) encEl.textContent = `已读入 ${f.name}，按 ${encoding} 解码，${text.split('\n').filter((l) => l.trim()).length} 行。`;
     });
   }
 
@@ -2714,16 +2748,17 @@ async function renderAdmin(message = '', isError = false) {
           <div class="tiny muted">已有账号的密码没有改动；这份密码不写入任何页面，刷新就看不到了。</div>
         </div>` : ''}
       ${rows.length ? `
-        <table><thead><tr><th>姓名</th><th>学号</th><th>班级</th></tr></thead>
-          <tbody>${rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.studentNo)}</td><td>${esc(x.className)}</td></tr>`).join('')}</tbody></table>
+        <table><thead><tr><th>姓名</th><th>学号</th><th>年级</th><th>班级</th><th>性别</th></tr></thead>
+          <tbody>${rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.studentNo)}</td><td>${esc(x.grade ?? '—')}</td><td>${esc(x.className)}</td><td>${esc(x.gender ?? '—')}</td></tr>`).join('')}</tbody></table>
         ${rows.length >= 50 ? '<p class="tiny muted">只列出前 50 行。</p>' : ''}` : ''}`;
   };
 
   const post = async (dryRun) => {
     const text = textEl?.value ?? '';
-    if (!text.trim()) { await renderAdmin('先把 CSV 内容贴进来或选一个文件。', true); return; }
+    const bufferBase64 = rosterBuffer ?? null;
+    if (!bufferBase64 && !text.trim()) { await renderAdmin('先把内容贴进来或选一个文件。', true); return; }
     try {
-      const r = await api('/api/admin/roster/import', { method: 'POST', body: { text, dryRun } });
+      const r = await api('/api/admin/roster/import', { method: 'POST', body: { text: text || null, bufferBase64, dryRun } });
       if (r.imported) await renderAdmin(`名册已导入：新增 ${r.created} 人，更新 ${r.updated} 人。${r.initialPassword ? `新账号初始密码 ${r.initialPassword}（只显示这一次）` : ''}`);
       else showRoster(r);
     } catch (err) {
@@ -2737,140 +2772,70 @@ async function renderAdmin(message = '', isError = false) {
   const imBtn = document.getElementById('roster-import');
   if (imBtn) imBtn.addEventListener('click', () => armConfirm(imBtn, '再点一次导入', () => post(false)));
 
-  // ── 签到表导入：管理员补录历史数据，整份校验，任何一行不合格整份不导 ──
-  const attFile = document.getElementById('att-file');
-  const attText = document.getElementById('att-text');
-  const attBox = document.getElementById('att-result');
-  const attActivity = document.getElementById('att-activity');
+  // ── 老师账号导入：工号九位，管理员通道 ──
+  const teacherFileEl = document.getElementById('teacher-file');
+  const teacherTextEl = document.getElementById('teacher-text');
+  const teacherEncEl = document.getElementById('teacher-enc');
+  const teacherBox = document.getElementById('teacher-result');
+  let teacherBuffer = null;
 
-  if (attFile && attText) {
-    attFile.addEventListener('change', async () => {
-      const f = attFile.files?.[0];
-      if (!f) return;
+  if (teacherFileEl) {
+    teacherFileEl.addEventListener('change', async () => {
+      const f = teacherFileEl.files?.[0];
+      if (!f) { teacherBuffer = null; return; }
       try {
-        const { text, encoding } = await readCsvFile(f);
-        attText.value = text;
-        if (attBox) {
-          attBox.innerHTML = `<div class="tiny muted">已读入 ${esc(f.name)}，按 ${encoding} 解码，${text.split('\n').filter((l) => l.trim()).length} 行。</div>`;
+        const r = await readTableFile(f);
+        teacherBuffer = r.bufferBase64;
+        if (r.kind === 'xlsx') {
+          teacherTextEl.value = '';
+          if (teacherEncEl) teacherEncEl.textContent = `已读入 ${r.label}，将交给系统解析。`;
+        } else {
+          teacherTextEl.value = r.text;
+          if (teacherEncEl) teacherEncEl.textContent = `已读入 ${r.label}，${r.text.split('\n').filter((l) => l.trim()).length} 行。`;
         }
       } catch (err) {
-        if (attBox) attBox.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+        teacherBuffer = null;
+        if (teacherEncEl) teacherEncEl.textContent = err.message;
       }
     });
   }
 
-  const showAtt = (r) => {
-    if (!attBox) return;
+  const showTeacher = (r) => {
+    if (!teacherBox) return;
     if (r.errors?.length) {
-      attBox.innerHTML = `
-        <div class="notice error">有 ${r.errors.length} 处不合格，整份没有导入。改完再导。</div>
-        <table><thead><tr><th>行号</th><th>学号</th><th>原因</th></tr></thead>
-          <tbody>${r.errors.map((e) => `<tr><td>${e.line}</td><td>${esc(e.studentNo || '—')}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table>`;
+      teacherBox.innerHTML = `
+        <div class="notice error">有 ${r.errors.length} 行不合格，整份没有导入。改完再导。</div>
+        <table><thead><tr><th>行号</th><th>工号</th><th>原因</th></tr></thead>
+          <tbody>${r.errors.map((e) => `<tr><td>${e.line}</td><td>${esc(e.no || '—')}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table>`;
       return;
     }
-    if (r.dryRun) {
-      attBox.innerHTML = `<div class="notice">预览：${r.total} 行，签到 ${r.checkIn} 条、签退 ${r.checkOut} 条，涉及 ${r.people} 人。确认无误再点「导入签到表」。</div>`;
-      return;
-    }
-    attBox.innerHTML = `<div class="notice">
-      已导入 ${r.accepted} 条（重复 ${r.duplicated} 条已忽略）。
-      ${r.note ? `<br><span class="tiny">${esc(r.note)}</span>` : ''}
-    </div>`;
+    teacherBox.innerHTML = `
+      <div class="notice">${r.dryRun ? '预览（还没有写库）' : '导入完成'}：新增 ${r.created} 人，更新 ${r.updated} 人。</div>
+      ${r.initialPassword ? `
+        <div class="card">
+          <div>新老师账号的统一初始密码（只显示这一次，请立即记下再分发）：</div>
+          <div style="font-size:20px;margin:6px 0"><code>${esc(r.initialPassword)}</code></div>
+          <div class="tiny muted">已有账号的密码没有改动；这份密码不写入任何页面，刷新就看不到了。</div>
+        </div>` : ''}`;
   };
 
-  const postAtt = async (dryRun) => {
-    const activityId = attActivity?.value;
-    const text = attText?.value ?? '';
-    if (!activityId) { if (attBox) attBox.innerHTML = '<div class="notice error">先选一个活动。</div>'; return; }
-    if (!text.trim()) { if (attBox) attBox.innerHTML = '<div class="notice error">先选文件或粘贴内容。</div>'; return; }
+  const postTeacher = async (dryRun) => {
+    const text = teacherTextEl?.value ?? '';
+    const bufferBase64 = teacherBuffer ?? null;
+    if (!bufferBase64 && !text.trim()) { await renderAdmin('先把老师名单贴进来或选一个文件。', true); return; }
     try {
-      const r = await api('/api/admin/attendance/import', {
-        method: 'POST', body: { activityId: Number(activityId), text, dryRun }
-      });
-      if (!dryRun && r.imported) {
-        // 导入成功要整页重画：上面的「最近签到批次」得跟着变
-        await renderAdmin(`签到表已导入：${r.accepted} 条（重复 ${r.duplicated} 条忽略）。${r.note ?? ''}`);
-        return;
-      }
-      showAtt(r);
+      const r = await api('/api/admin/teachers/import', { method: 'POST', body: { text: text || null, bufferBase64, dryRun } });
+      if (r.imported) await renderAdmin(`老师已导入：新增 ${r.created} 人，更新 ${r.updated} 人。${r.initialPassword ? `新账号初始密码 ${r.initialPassword}（只显示这一次）` : ''}`);
+      else showTeacher(r);
     } catch (err) {
-      if (attBox) attBox.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+      await renderAdmin(err.message, true);
     }
   };
 
-  const attPrev = document.getElementById('att-preview');
-  if (attPrev) attPrev.addEventListener('click', () => postAtt(true));
-
-  const attBtn = document.getElementById('att-import');
-  if (attBtn) attBtn.addEventListener('click', () => armConfirm(attBtn, '再点一次导入', () => postAtt(false)));
-
-  // ── 签到接入：补正（学号对不上后按名册再匹配） ──
-  const remapBtn = document.getElementById('ingest-remap');
-  if (remapBtn) {
-    remapBtn.addEventListener('click', async () => {
-      try {
-        const r = await api('/api/admin/ingest/remap', { method: 'POST', body: {} });
-        await renderAdmin(`重新匹配完成：检查 ${r.scanned} 条，归位 ${r.fixed} 条。`);
-      } catch (err) {
-        await renderAdmin(err.message, true);
-      }
-    });
-  }
-
-  // ── 参与记录：生成草案 → 勾选批准 ──
-  const genBtn = document.getElementById('rec-generate');
-  if (genBtn) {
-    genBtn.addEventListener('click', async () => {
-      const activityId = document.getElementById('rec-activity')?.value;
-      if (!activityId) { await renderAdmin('先选一个已结束的活动。', true); return; }
-      genBtn.disabled = true;
-      try {
-        const r = await api('/api/admin/records/generate', { method: 'POST', body: { activityId: Number(activityId) } });
-        await renderAdmin(`记录草案已生成：新增 ${r.created} 条，已有 ${r.kept} 条未动${r.absent ? `，其中缺席 ${r.absent} 人` : ''}。${r.participantNote ? ` ${r.participantNote}` : ''}`);
-      } catch (err) {
-        await renderAdmin(err.message, true);
-      } finally {
-        genBtn.disabled = false;
-      }
-    });
-  }
-
-  const approveBtn = document.getElementById('rec-approve');
-  if (approveBtn) {
-    approveBtn.addEventListener('click', () => armConfirm(approveBtn, '再点一次批准', async () => {
-      const ids = [...app.querySelectorAll('[data-record]')]
-        .filter((el) => el.checked)
-        .map((el) => Number(el.dataset.record));
-      if (ids.length === 0) { await renderAdmin('先勾选要批准的记录。', true); return; }
-      try {
-        const r = await api('/api/admin/records/approve', { method: 'POST', body: { participationIds: ids } });
-        await renderAdmin(`已批准并记录 ${r.approved} 条。学生端「我的劳动时」立刻可见。`);
-      } catch (err) {
-        await renderAdmin(err.message, true);
-      }
-    }));
-  }
-
-  // ── 导出：文件名与范围都带在 URL 上，浏览器直接下载 ──
-  const exportUrl = (kind, format = null) => {
-    const q = new URLSearchParams({ kind });
-    if (format) q.set('format', format);
-    const y = document.getElementById('ex-year')?.value.trim();
-    const c = document.getElementById('ex-class')?.value.trim();
-    const a = document.getElementById('ex-activity')?.value;
-    const s = document.getElementById('ex-source')?.value;
-    if (y) q.set('year', y);
-    if (c) q.set('className', c);
-    if (a) q.set('activityId', a);
-    if (s) q.set('source', s);
-    return `/api/admin/export?${q.toString()}`;
-  };
-  const exXlsx = document.getElementById('ex-xlsx');
-  if (exXlsx) exXlsx.addEventListener('click', () => { location.href = exportUrl('summary', 'xlsx'); });
-  const exSummary = document.getElementById('ex-summary');
-  if (exSummary) exSummary.addEventListener('click', () => { location.href = exportUrl('summary'); });
-  const exDetail = document.getElementById('ex-detail');
-  if (exDetail) exDetail.addEventListener('click', () => { location.href = exportUrl('detail'); });
+  const tPvBtn = document.getElementById('teacher-preview');
+  if (tPvBtn) tPvBtn.addEventListener('click', () => postTeacher(true));
+  const tImBtn = document.getElementById('teacher-import');
+  if (tImBtn) tImBtn.addEventListener('click', () => armConfirm(tImBtn, '再点一次导入', () => postTeacher(false)));
 
   // ── 规则配置：按类型取值，改完整页重画（值变了别处也要跟着更新） ──
   app.querySelectorAll('[data-rule-save]').forEach((btn) => btn.addEventListener('click', async () => {
@@ -2903,33 +2868,37 @@ async function renderAdmin(message = '', isError = false) {
 
 // ── 管理员：审核一份异常申报 ────────────────────────────────────────────
 async function renderAdminReport(id, message = '', isError = false) {
+  // 学工（office 且非 admin）从「待我审核」点进来，返回要回到那里；管理员回管理台。
+  const isAdminUser = isAdmin(state.user);
+  const back = isAdminUser ? backLink('#/admin', '管理台') : backLink('#/reviews', '待我审核');
+  const active = isAdminUser ? 'admin' : 'reviews';
   let item;
   try {
     ({ item } = await api(`/api/reports/${id}`));
   } catch (err) {
     app.innerHTML = layout(`
-      ${backLink('#/admin', '管理台')}
-      <div class="notice error">${esc(err.message)}</div>`, 'admin');
+      ${back}
+      <div class="notice error">${esc(err.message)}</div>`, active);
     bindLogout();
     return;
   }
 
   const pending = item.status === 'pending' || item.status === 'needs_info';
-  const actions = pending ? `
+  const actions = pending && state.user.roles.includes('office') ? `
     <input id="decide-note" placeholder="驳回必须写理由；通过可以不写" style="min-width:240px">
     <button data-decide="accept">通过</button>
     <button class="ghost" data-decide="reject">驳回</button>` : '';
 
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
-    ${backLink('#/admin', '管理台')}
+    ${back}
     <h1>${esc(item.typeText)}</h1>
     ${reportCard(item, { showActivity: true, actions })}
     ${pending ? `<div class="notice">通过后一小时，这张单子上的图片会自动删除；单子、文字说明、图片张数与哈希保留。</div>`
     : `<div class="notice">${esc(item.statusText)}${item.reviewedAt ? ` · ${shortTime(item.reviewedAt)}` : ''}</div>`}
-  `, 'admin');
+  `, active);
   bindLogout();
-  if (!pending) return;
+  if (!pending || !state.user.roles.includes('office')) return;
 
   app.querySelectorAll('[data-decide]').forEach((btn) => {
     btn.addEventListener('click', () => armConfirm(btn, btn.dataset.decide === 'accept' ? '再点一次通过' : '再点一次驳回', async () => {
@@ -2960,7 +2929,7 @@ async function renderMyReports(message = '', isError = false) {
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
     <h1>与我有关的异常申报</h1>
-    <p class="muted">负责人在活动里提交的、涉及你的申报。管理员核实前不影响你的劳动时；核实后按结论处理。
+    <p class="muted">负责人在活动里提交的、涉及你的申报。学工核实前不影响你的劳动时；核实后按结论处理。
       图片在审核通过一小时后自动删除，文字说明会保留。</p>
     ${items.length ? items.map((r) => reportCard(r, { showActivity: true })).join('')
     : '<div class="empty">目前没有与你有关的申报。</div>'}`, 'enrollments');
@@ -3082,6 +3051,7 @@ async function render() {
 
   try {
     if (parts[0] === 'admin' && parts[1] === 'reports' && parts[2]) await renderAdminReport(Number(parts[2]));
+    else if (parts[0] === 'report' && parts[1]) await renderAdminReport(Number(parts[1]));
     else if (parts[0] === 'admin' && parts[1] === 'users') await renderAdminUsers(parts[2] ?? 'all');
     else if (parts[0] === 'admin') await renderAdmin();
     else if (parts[0] === 'reviews' && parts[1]) await renderApplicationDetail(Number(parts[1]));

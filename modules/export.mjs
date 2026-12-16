@@ -24,6 +24,7 @@ const SOURCE_TEXT = {
 function normalize(filters = {}) {
   const f = {
     year: filters.year ? String(filters.year).trim() : null,
+    grade: filters.grade ? String(filters.grade).trim() : null,
     className: filters.className ? String(filters.className).trim() : null,
     activityId: filters.activityId ? Number(filters.activityId) : null,
     source: filters.source ? String(filters.source).trim() : null
@@ -36,12 +37,13 @@ function query(db, f) {
   const where = [];
   const params = [];
   if (f.year) { where.push('l.year = ?'); params.push(f.year); }
+  if (f.grade) { where.push('u.grade = ?'); params.push(f.grade); }
   if (f.className) { where.push('u.class_name = ?'); params.push(f.className); }
   if (f.activityId) { where.push('p.activity_id = ?'); params.push(f.activityId); }
   if (f.source) { where.push('l.source = ?'); params.push(f.source); }
   const sql = `
     SELECT l.id, l.minutes, l.year, l.source, l.recorded_at,
-           u.name, u.student_no, u.class_name,
+           u.name, u.student_no, u.class_name, u.grade, u.gender,
            p.occurred_on, p.activity_id, a.title
       FROM ledger l
       JOIN users u ON u.id = l.student_id
@@ -57,24 +59,63 @@ const hours = (minutes) => {
   return Number.isInteger(h) ? String(h) : String(Number(h.toFixed(2)));
 };
 
+// 明细与汇总的全部可选列。前端把表格标题做成多选，勾选哪些就导出哪些。
+const DETAIL_COLUMNS = [
+  { key: 'name', label: '姓名', get: (r) => r.name },
+  { key: 'studentNo', label: '学号', get: (r) => r.student_no ?? '' },
+  { key: 'grade', label: '年级', get: (r) => r.grade ?? '' },
+  { key: 'className', label: '班级', get: (r) => r.class_name ?? '' },
+  { key: 'gender', label: '性别', get: (r) => r.gender ?? '' },
+  { key: 'year', label: '学年', get: (r) => r.year },
+  { key: 'occurredOn', label: '劳动日期', get: (r) => r.occurred_on ?? '' },
+  { key: 'title', label: '活动/事由', get: (r) => r.title ?? '—' },
+  { key: 'source', label: '来源', get: (r) => SOURCE_TEXT[r.source] ?? r.source },
+  { key: 'hours', label: '劳动时（小时）', get: (r) => hours(r.minutes) },
+  { key: 'recordedAt', label: '记录时间', get: (r) => String(r.recorded_at).slice(0, 16).replace('T', ' ') }
+];
+
+const SUMMARY_COLUMNS = [
+  { key: 'name', label: '姓名', get: (x) => x.name },
+  { key: 'studentNo', label: '学号', get: (x) => x.studentNo },
+  { key: 'grade', label: '年级', get: (x) => x.grade ?? '' },
+  { key: 'className', label: '班级', get: (x) => x.className ?? '' },
+  { key: 'gender', label: '性别', get: (x) => x.gender ?? '' },
+  { key: 'year', label: '学年', get: (x) => x.year },
+  { key: 'count', label: '记录条数', get: (x) => x.count },
+  { key: 'hours', label: '合计劳动时（小时）', get: (x) => hours(x.minutes) }
+];
+
+/** 按勾选的列（keys 数组）过滤列定义；空/未给 = 全部列。 */
+function pickColumns(cols, keys) {
+  if (!Array.isArray(keys) || keys.length === 0) return cols;
+  const want = new Set(keys);
+  const picked = cols.filter((c) => want.has(c.key));
+  return picked.length ? picked : cols; // 全都不认识则退回全列，避免导出空表
+}
+
+export function detailColumns() {
+  return DETAIL_COLUMNS.map((c) => ({ key: c.key, label: c.label }));
+}
+
+export function summaryColumns() {
+  return SUMMARY_COLUMNS.map((c) => ({ key: c.key, label: c.label }));
+}
+
 /** 明细：一条正式记录一行。 */
-export function buildDetail(db, actor, filters) {
+export function buildDetail(db, actor, filters, columns = null) {
   ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以导出', 403, 'NOT_ADMIN');
   const f = normalize(filters);
   const rows = query(db, f);
+  const cols = pickColumns(DETAIL_COLUMNS, columns);
   return {
     filters: f,
-    headers: ['姓名', '学号', '班级', '学年', '劳动日期', '活动/事由', '来源', '劳动时（小时）', '记录时间'],
-    rows: rows.map((r) => [
-      r.name, r.student_no ?? '', r.class_name ?? '', r.year,
-      r.occurred_on ?? '', r.title ?? '—', SOURCE_TEXT[r.source] ?? r.source,
-      hours(r.minutes), String(r.recorded_at).slice(0, 16).replace('T', ' ')
-    ])
+    headers: cols.map((c) => c.label),
+    rows: rows.map((r) => cols.map((c) => c.get(r)))
   };
 }
 
 /** 汇总：一个人一行，按当前范围合计。 */
-export function buildSummary(db, actor, filters) {
+export function buildSummary(db, actor, filters, columns = null) {
   ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以导出', 403, 'NOT_ADMIN');
   const f = normalize(filters);
   const rows = query(db, f);
@@ -83,17 +124,18 @@ export function buildSummary(db, actor, filters) {
     const key = r.student_no ?? `id:${r.id}`;
     const cur = byStudent.get(key) ?? {
       name: r.name, studentNo: r.student_no ?? '', className: r.class_name ?? '',
-      year: r.year, count: 0, minutes: 0
+      grade: r.grade ?? '', gender: r.gender ?? '', year: r.year, count: 0, minutes: 0
     };
     cur.count += 1;
     cur.minutes += r.minutes;
     byStudent.set(key, cur);
   }
   const list = [...byStudent.values()].sort((a, b) => (a.className + a.studentNo).localeCompare(b.className + b.studentNo));
+  const cols = pickColumns(SUMMARY_COLUMNS, columns);
   return {
     filters: f,
-    headers: ['姓名', '学号', '班级', '学年', '记录条数', '合计劳动时（小时）'],
-    rows: list.map((x) => [x.name, x.studentNo, x.className, x.year, x.count, hours(x.minutes)])
+    headers: cols.map((c) => c.label),
+    rows: list.map((x) => cols.map((c) => c.get(x)))
   };
 }
 
@@ -113,6 +155,7 @@ export function toCsv({ headers, rows }) {
 export function fileNameOf(kind, filters, ext = 'csv') {
   const bits = [kind === 'summary' ? '劳动时汇总' : kind === 'detail' ? '劳动时明细' : '劳动时统计'];
   if (filters.year) bits.push(filters.year);
+  if (filters.grade) bits.push(filters.grade);
   if (filters.className) bits.push(filters.className);
   if (filters.source) bits.push(SOURCE_TEXT[filters.source] ?? filters.source);
   const d = new Date();
@@ -126,31 +169,23 @@ export function fileNameOf(kind, filters, ext = 'csv') {
  * CSV 那边必须分成两个文件（一个 CSV 只能是一张表），xlsx 没这个限制，
  * 而老师拿到两个文件很容易只转发表一。
  */
-export function buildWorkbook(db, actor, filters) {
-  const summary = buildSummary(db, actor, filters);
-  const detail = buildDetail(db, actor, filters);
+export function buildWorkbook(db, actor, filters, columns = null) {
+  const summary = buildSummary(db, actor, filters, columns);
+  const detail = buildDetail(db, actor, filters, columns);
 
   // 数字列写成数字（Excel 里能直接求和）；合计这一类本来就该是数，不是字符串。
-  const summaryRows = summary.rows.map(([name, no, cls, year, count, hoursText]) => [
-    name, no, cls, year, count, Number(hoursText)
-  ]);
-  const detailRows = detail.rows.map(([name, no, cls, year, day, title, source, hoursText, recorded]) => [
-    name, no, cls, year, day, title, source, Number(hoursText), recorded
-  ]);
+  // 列顺序可能因勾选而变，这里按列 key 判断哪些是数字，而不是按位置解构。
+  const numeric = (header, v) => (/劳动时|条数|小时/.test(header) && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : v);
+  const summaryRows = summary.rows.map((row) => row.map((v, i) => numeric(summary.headers[i], v)));
+  const detailRows = detail.rows.map((row) => row.map((v, i) => numeric(detail.headers[i], v)));
 
+  const widths = (n) => Array.from({ length: n }, () => ({ width: 16 }));
   return {
     filters: summary.filters,
     buffer: buildXlsx({
       sheets: [
-        {
-          name: '汇总', headers: summary.headers, rows: summaryRows,
-          columns: [{ width: 12 }, { width: 14 }, { width: 18 }, { width: 12 }, { width: 10 }, { width: 16 }]
-        },
-        {
-          name: '明细', headers: detail.headers, rows: detailRows,
-          columns: [{ width: 12 }, { width: 14 }, { width: 18 }, { width: 12 }, { width: 14 },
-            { width: 30 }, { width: 14 }, { width: 16 }, { width: 18 }]
-        }
+        { name: '汇总', headers: summary.headers, rows: summaryRows, columns: widths(summary.headers.length) },
+        { name: '明细', headers: detail.headers, rows: detailRows, columns: widths(detail.headers.length) }
       ]
     }),
     summaryCount: summaryRows.length,

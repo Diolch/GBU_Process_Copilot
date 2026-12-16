@@ -63,7 +63,7 @@ async function main() {
 
   const h = await (await fetch(`${base}/healthz`)).json();
   check('健康检查报告数据库可用', h.ok === true);
-  check('健康检查报告迁移版本', h.schemaVersion >= 6, `实际 ${h.schemaVersion}`);
+  check('健康检查报告迁移版本', h.schemaVersion === 15, `实际 ${h.schemaVersion}`);
   check('健康检查不暴露地址或密码', !JSON.stringify(h).includes(DB_FILE));
 
   // 根路径：返回页面，且没有副作用（刷新两次不应改变任何计数）
@@ -80,7 +80,7 @@ async function main() {
   // 公开接口
   const list = await (await fetch(`${base}/api/activities`)).json();
   check('公开活动列表可访问', list.ok === true && Array.isArray(list.items));
-  check('演示数据含一场活动', list.items.length === 1, `实际 ${list.items.length}`);
+  check('演示数据含常规活动与签到活动', list.items.length === 2, `实际 ${list.items.length}`);
 
   // 未登录访问个人接口
   const anon = await fetch(`${base}/api/my/enrollments`);
@@ -163,14 +163,14 @@ async function main() {
   const adminDenied = await fetch(`${base}/api/admin/overview`, { headers: auth2 });
   check('学生访问管理台被拒（403）', adminDenied.status === 403, `状态 ${adminDenied.status}`);
 
-  // 申请活动：提交后成为负责人
+  // 申请活动：已有负责人提交方案
   const planRes = await fetch(`${base}/api/applications`, {
     method: 'POST',
     headers: { ...auth2, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       reviewerId: 2,
       payload: {
-        title: '冒烟测试活动',
+        title: '冒烟测试活动', category: 'campus_labor', guide_teacher_id: 2,
         contact_phone: '13800000000',
         place: 'B205',
         start_at: '2026-12-28T09:00',
@@ -187,7 +187,7 @@ async function main() {
   check('提交活动申请成功', planRes.status === 200 && planBody.stage === 'first', JSON.stringify(planBody).slice(0, 120));
 
   const me2 = await (await fetch(`${base}/api/me`, { headers: auth2 })).json();
-  check('申请后自动成为负责人（owner）', me2.user.roles.includes('owner'));
+  check('已有负责人提交后保留身份（owner）', me2.user.roles.includes('owner'));
 
   const myApps = await (await fetch(`${base}/api/my/applications`, { headers: auth2 })).json();
   check('我的申请能看到刚提交的申请', myApps.ok && myApps.items.some((a) => a.id === planBody.applicationId));
@@ -227,7 +227,7 @@ async function main() {
   const revLogin = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ studentNo: '20240002', password: 'SmokeTest@2026' })
+    body: JSON.stringify({ studentNo: '202400002', password: 'SmokeTest@2026' })
   });
   const revCookie = (revLogin.headers.get('set-cookie') ?? '').split(';')[0];
   const revAuth = { Cookie: revCookie };
@@ -252,7 +252,7 @@ async function main() {
     body: JSON.stringify({
       expectedVersion: afterReject.item.version,
       payload: {
-        title: '冒烟测试活动',
+        title: '冒烟测试活动', category: 'campus_labor', guide_teacher_id: 2,
         contact_phone: '13800000000',
         place: 'B205',
         start_at: '2026-12-28T09:00',
@@ -283,7 +283,7 @@ async function main() {
   const officeLogin = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ studentNo: '20240003', password: 'SmokeTest@2026' })
+    body: JSON.stringify({ studentNo: '202400003', password: 'SmokeTest@2026' })
   });
   const officeAuth = { Cookie: (officeLogin.headers.get('set-cookie') ?? '').split(';')[0] };
   const officePending = await (await fetch(`${base}/api/reviews/pending`, { headers: officeAuth })).json();
@@ -309,7 +309,7 @@ async function main() {
     body: JSON.stringify({
       expectedVersion: afterOfficeReturn.item.version,
       payload: {
-        title: '冒烟测试活动',
+        title: '冒烟测试活动', category: 'campus_labor', guide_teacher_id: 2,
         contact_phone: '13800000000',
         place: 'B205',
         start_at: '2026-12-28T09:00',
@@ -363,7 +363,7 @@ async function main() {
     body: JSON.stringify({
       reviewerId: 2,
       payload: {
-        title: '过去的活动', contact_phone: '13800000000', place: 'B205',
+        title: '过去的活动', category: 'campus_labor', guide_teacher_id: 2, contact_phone: '13800000000', place: 'B205',
         start_at: '2020-01-01T09:00', end_at: '2020-01-01T12:00',
         participant_capacity: 5, background: 'x', content: 'y',
         process: '08:45 集合签到 → 12:00 签退解散',
@@ -546,7 +546,7 @@ async function main() {
   const adminLogin = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ studentNo: '20240001', password: 'SmokeTest@2026' })
+    body: JSON.stringify({ studentNo: '202400001', password: 'SmokeTest@2026' })
   });
   const adminAuth = { Cookie: (adminLogin.headers.get('set-cookie') ?? '').split(';')[0] };
   check('管理员可登录', adminLogin.status === 200, `状态 ${adminLogin.status}`);
@@ -598,16 +598,16 @@ async function main() {
   check('管理员待办里出现这份申报', repList.items.some((x) => x.reportId === reportId && x.status === 'pending'));
 
   const noReasonReject = await fetch(`${base}/api/admin/reports/${reportId}/decision`, {
-    method: 'POST', headers: j(adminAuth), body: JSON.stringify({ action: 'reject' })
+    method: 'POST', headers: j(officeAuth), body: JSON.stringify({ action: 'reject' })
   });
   check('驳回不写理由被拒（400）', noReasonReject.status === 400, `状态 ${noReasonReject.status}`);
 
   const acceptReport = await fetch(`${base}/api/admin/reports/${reportId}/decision`, {
-    method: 'POST', headers: j(adminAuth),
+    method: 'POST', headers: j(officeAuth),
     body: JSON.stringify({ action: 'accept', note: '照片与签到机日志一致' })
   });
   const acceptReportBody = await acceptReport.json().catch(() => ({}));
-  check('管理员通过申报并排出删图时刻',
+  check('学工通过申报并排出删图时刻',
     acceptReport.status === 200 && acceptReportBody.status === 'recorded' && !!acceptReportBody.deleteAfter,
     JSON.stringify(acceptReportBody).slice(0, 140));
   check('申报通过即落记录（有建议值时写入参与记录）',
@@ -639,10 +639,12 @@ async function main() {
   });
   check('学生不能取签到码（403）', qrTicketByStudent.status === 403, `状态 ${qrTicketByStudent.status}`);
 
-  // 学生可签到列表：此刻无窗口内活动，返回空列表而非报错
+  // 学生列表应包含正在进行的演示活动，但不包含尚未到窗口的新活动
   const myCheckin = await (await fetch(`${base}/api/my/checkin`, { headers: { Cookie: stuA } })).json();
-  check('学生可签到列表为空（无窗口内活动）',
-    myCheckin.ok === true && Array.isArray(myCheckin.items) && myCheckin.items.length === 0,
+  check('可签到列表包含演示活动且排除未来活动',
+    myCheckin.ok === true && Array.isArray(myCheckin.items)
+      && myCheckin.items.some((a) => a.title === '【签到测试】现场签到演示')
+      && !myCheckin.items.some((a) => a.activityId === pubBody.activityId),
     JSON.stringify(myCheckin).slice(0, 120));
 
   // 签到只能靠扫码：不带票据（手动点按钮）一律 401 拒绝——手动签到入口已取消。
@@ -719,7 +721,7 @@ async function main() {
   check('修改期间活动暂停展示', duringRevision.items.every((x) => x.activityId !== pubBody.activityId));
 
   // ── 名册导入（管理员；会话沿用上面的管理员登录） ────────────────────
-  const rosterCsv = '姓名,学号,班级\n测试甲,20259991,数学 9 班\n测试乙,20259992,物理 9 班';
+  const rosterCsv = '姓名,学号,年级,班级,性别\n测试甲,20259991,2025,数学 9 班,男\n测试乙,20259992,2025,物理 9 班,女';
 
   const stuRoster = await fetch(`${base}/api/admin/roster/import`, {
     method: 'POST',
@@ -731,7 +733,7 @@ async function main() {
   const badRoster = await fetch(`${base}/api/admin/roster/import`, {
     method: 'POST',
     headers: { ...adminAuth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: '测试丙,2025999,数学 9 班\n测试丁,20259993,物理 9 班' })
+    body: JSON.stringify({ text: '测试丙,2025999,2025,数学 9 班,男\n测试丁,20259993,2025,物理 9 班,女' })
   });
   const badRosterBody = await badRoster.json().catch(() => ({}));
   check('有一行不合格时整份不导入',
@@ -783,12 +785,12 @@ async function main() {
     JSON.stringify(againBody).slice(0, 140));
 
   const rosterSum = await (await fetch(`${base}/api/admin/roster`, { headers: adminAuth })).json();
-  check('名册概览能按班级统计', rosterSum.total >= 12 && rosterSum.byClass.some((x) => x.className === '数学 9 班'),
+  check('名册概览能按班级统计', rosterSum.total >= 9 && rosterSum.byClass.some((x) => x.className === '数学 9 班'),
     `总数 ${rosterSum.total}`);
 
   // ── 参与记录：活动没结束不能生成；学生不能生成 ──────────────────────
   const earlyGen = await fetch(`${base}/api/admin/records/generate`, {
-    method: 'POST', headers: j(adminAuth), body: JSON.stringify({ activityId: pubBody.activityId })
+    method: 'POST', headers: j(officeAuth), body: JSON.stringify({ activityId: pubBody.activityId })
   });
   check('活动没结束不能生成参与记录（409）', earlyGen.status === 409, `状态 ${earlyGen.status}`);
 
@@ -952,6 +954,28 @@ async function main() {
   check('规则可恢复默认', ruleReset.status === 200, `状态 ${ruleReset.status}`);
 
   // ── 账号清单与管理员重置密码 ────────────────────────────────────────
+  // 本轮角色与固定业务规则的 HTTP 回归。
+  const staffCandidates = await (await fetch(`${base}/api/staff`, { headers: auth2 })).json();
+  const reviewerCandidates = await (await fetch(`${base}/api/reviewers`, { headers: auth2 })).json();
+  check('指导老师候选包含普通教师与学工及工号', [2,3].every(id => staffCandidates.items?.some(u => u.id === id && u.studentNo)));
+  check('一级审核候选包含普通教师与学工', [2,3].every(id => reviewerCandidates.items?.some(u => u.id === id)));
+  const missingGuide = await fetch(`${base}/api/applications`, {method:'POST',headers:j(auth2),body:JSON.stringify({reviewerId:2,payload:{...detail.item.payload,guide_teacher_id:null}})});
+  check('HTTP 提交不允许缺指导老师', missingGuide.status === 400);
+  const adminGenerateDenied = await fetch(`${base}/api/admin/records/generate`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({activityId:pubBody.activityId})});
+  check('管理员不能生成劳动时记录', adminGenerateDenied.status === 403);
+  const adminApproveDenied = await fetch(`${base}/api/admin/records/approve`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({participationIds:[1]})});
+  check('管理员不能批准劳动时', adminApproveDenied.status === 403);
+  const adminReportDenied = await fetch(`${base}/api/admin/reports/${reportId}/decision`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({action:'accept'})});
+  check('管理员不能审核异常申报', adminReportDenied.status === 403);
+  const grantOffice = await fetch(`${base}/api/admin/users/2/office`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({enabled:true})});
+  const granted = await grantOffice.json();
+  check('管理员可授予教师学工权限并保留一级审核', grantOffice.ok && granted.office === true && granted.reviewer === true);
+  const revokeOffice = await fetch(`${base}/api/admin/users/2/office`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({enabled:false})});
+  const revoked = await revokeOffice.json();
+  check('撤销学工权限仍保留一级审核', revokeOffice.ok && revoked.office === false && revoked.reviewer === true);
+  const fixedGuideRule = await fetch(`${base}/api/admin/rules/update`, {method:'POST',headers:j(adminAuth),body:JSON.stringify({key:'activity.guide_teacher_required',value:false})});
+  check('指导老师必填不能通过管理规则关闭', fixedGuideRule.status === 400);
+
   const usersRes = await (await fetch(`${base}/api/admin/users`, { headers: adminAuth })).json();
   check('管理员可读账号清单（人名+学号）',
     usersRes.ok === true && Array.isArray(usersRes.items) && usersRes.items.length > 0

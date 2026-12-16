@@ -1,7 +1,7 @@
 // 异常申报
 //
 // 形态是一张问卷式单子：选人 + 文字说明 + 图片佐证（图片必需）。
-// 提交人是活动负责人，审核人只有管理员。学生不发起，也不替自己辩解。
+// 提交人是活动负责人，审核人只有学工（office）。学生不发起，也不替自己辩解。
 //
 // 三条硬规则：
 //   1. 图片是必需项，不是提示项：没有图片的单子不落库。
@@ -46,7 +46,7 @@ function loadActivity(db, activityId) {
 }
 
 function isManager(db, act, actor) {
-  return act.owner_id === actor.id || hasRole(db, actor.id, 'admin');
+  return act.owner_id === actor.id || hasRole(db, actor.id, 'admin') || hasRole(db, actor.id, 'office');
 }
 
 /** 这张单子涉及的人里有没有他。学生只能看与自己有关的单子。 */
@@ -113,9 +113,9 @@ export function createReport(db, root, actor, input) {
     '请写清发生了什么：文字说明至少 10 个字', 400, 'NARRATIVE_REQUIRED');
 
   const act = loadActivity(db, activityId);
-  // 申报由负责人提，管理员只负责核实（博士 2026-12-14）。
+  // 申报由负责人提，学工只负责核实（博士 2026-12-14）。
   // 管理员若能自己提交，就等于自己提、自己批，留痕失去意义。
-  ensure(act.owner_id === actor.id, '异常申报由活动负责人提交，管理员只负责核实', 403, 'NOT_OWNER');
+  ensure(act.owner_id === actor.id, '异常申报由活动负责人提交，学工只负责核实', 403, 'NOT_OWNER');
   ensure(act.status === 'published' || act.status === 'suspended', '活动当前状态不能提交异常申报', 409, 'ACTIVITY_NOT_OPEN');
 
   const list = Array.isArray(people) ? people : [];
@@ -193,7 +193,7 @@ export function createReport(db, root, actor, input) {
       category: 'report',
       eventKey: `report.item:${reportId}:${p.studentId}`,
       title: `有一份涉及你的异常申报待核实：${act.title}`,
-      body: `类型：${REPORT_TYPES[type]}。负责人已提交说明与图片，管理员核实后会更新你的劳动时记录。`,
+      body: `类型：${REPORT_TYPES[type]}。负责人已提交说明与图片，学工核实后会更新你的劳动时记录。`,
       link: `/my/reports`
     });
   }
@@ -227,9 +227,9 @@ export function listForStudent(db, root, actor) {
   return rows.map((r) => shape(db, root, r));
 }
 
-/** 管理员待办：待核实的排前面，其余按时间倒序。 */
+/** 管理员/学工待办：待核实的排前面，其余按时间倒序。 */
 export function listForAdmin(db, root, actor, { status = null } = {}) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以审核申报', 403, 'NOT_ADMIN');
+  ensure(hasRole(db, actor.id, 'admin') || hasRole(db, actor.id, 'office'), '只有管理员或学工可以查看申报', 403, 'NOT_AUTHORIZED');
   sweepEvidence(db, root);
   const rows = status
     ? db.all('SELECT * FROM abnormal_reports WHERE status = ? ORDER BY id DESC', status)
@@ -240,19 +240,20 @@ export function listForAdmin(db, root, actor, { status = null } = {}) {
   return rows.map((r) => shape(db, root, r));
 }
 
-/** 单张申报。负责人、涉及的学生、管理员可看；别人一律 403。 */
+/** 单张申报。负责人、涉及的学生、管理员、学工（office）可看；别人一律 403。 */
 export function reportDetail(db, root, user, reportId) {
   sweepEvidence(db, root);
   const rep = db.one('SELECT * FROM abnormal_reports WHERE id = ?', reportId);
   ensure(rep, '申报不存在', 404, 'REPORT_NOT_FOUND');
   const act = loadActivity(db, rep.activity_id);
-  const allowed = isManager(db, act, user) || involves(db, rep.id, user.id);
+  const allowed = isManager(db, act, user) || involves(db, rep.id, user.id)
+    || hasRole(db, user.id, 'office');
   ensure(allowed, '这份申报与你无关，不能查看', 403, 'NOT_ALLOWED');
   return shape(db, root, rep);
 }
 
 /**
- * 管理员审核。通过后算好删图时刻（默认一小时后），由 sweepEvidence 惰性执行。
+ * 学工审核。通过后算好删图时刻（默认一小时后），由 sweepEvidence 惰性执行。
  * 驳回必须写理由：负责人得知道下次怎么改。
  */
 /**
@@ -301,7 +302,7 @@ function recordFromReport(db, actor, rep, items, at) {
     }
 
     if (!existing) {
-      // 参与者从来没有参与记录：这里新建一条并直接记为已记录（管理员认可申报就是这一动作）
+      // 参与者从来没有参与记录：这里新建一条并直接记为已记录（学工认可申报就是这一动作）
       const extRef = `report:${it.id}`;
       const p = db.run(
         `INSERT INTO participations(source, activity_id, student_id, occurred_on,
@@ -344,7 +345,7 @@ function recordFromReport(db, actor, rep, items, at) {
       continue;
     }
 
-    // 还在草案里（未批准）：改建议值，仍留在「待批准」由管理员一次批
+    // 还在草案里（未批准）：改建议值，仍留在「待批准」由学工一次批
     db.run(
       `UPDATE participations SET suggested_minutes = ?, abnormal = 1, abnormal_note = ?,
               version = version + 1 WHERE id = ?`,
@@ -357,7 +358,7 @@ function recordFromReport(db, actor, rep, items, at) {
 }
 
 export function decideReport(db, root, actor, { reportId, action, note = null, expectedVersion } = {}) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以审核申报', 403, 'NOT_ADMIN');
+  ensure(hasRole(db, actor.id, 'office'), '只有学工可以审核申报', 403, 'NOT_AUTHORIZED');
   ensure(action === 'accept' || action === 'reject', '审核动作只能是「通过」或「驳回」', 400, 'BAD_ACTION');
 
   return db.tx(() => {
@@ -402,7 +403,7 @@ export function decideReport(db, root, actor, { reportId, action, note = null, e
       eventKey: `report.decided:${reportId}:${action}`,
       title: `${action === 'accept' ? '申报已认可' : '申报被驳回'}：${act.title}`,
       body: action === 'accept'
-        ? `管理员已认可这份申报。图片将在 ${minutes} 分钟后自动删除，单子与文字说明保留。`
+        ? `学工已认可这份申报。图片将在 ${minutes} 分钟后自动删除，单子与文字说明保留。`
         : `原因：${note.trim()}。可以补正后重新提交一份。`,
       link: `/manage/${act.id}`
     });
@@ -412,7 +413,7 @@ export function decideReport(db, root, actor, { reportId, action, note = null, e
         category: 'report',
         eventKey: `report.decided:${reportId}:${it.student_id}`,
         title: `${action === 'accept' ? '涉及你的申报已认可' : '涉及你的申报被驳回'}：${act.title}`,
-        body: action === 'accept' ? '管理员已认可这份申报，劳动时会按核实结果处理。' : `原因：${note.trim()}`,
+        body: action === 'accept' ? '学工已认可这份申报，劳动时会按核实结果处理。' : `原因：${note.trim()}`,
         link: '/my/reports'
       });
     }
@@ -434,4 +435,82 @@ export function decideReport(db, root, actor, { reportId, action, note = null, e
 /** 供健康检查/启动时调一次：把到期的图删掉。 */
 export function sweepAllEvidence(db, root) {
   return sweepEvidence(db, root);
+}
+
+/**
+ * 批量审核异常申报：勾选多份，一次性「通过」或「驳回」。
+ * 学工在「待我审核」版面勾选后调用。逐份复用 decideReport 的落账逻辑，
+ * 但整体一个事务：某一份失败则整批回滚，避免「批到一半」的中间态。
+ */
+export function decideReportsBatch(db, root, actor, { reportIds, action, note = null } = {}) {
+  ensure(hasRole(db, actor.id, 'office'), '只有学工可以审核申报', 403, 'NOT_AUTHORIZED');
+  ensure(action === 'accept' || action === 'reject', '审核动作只能是「通过」或「驳回」', 400, 'BAD_ACTION');
+  const ids = [...new Set((reportIds ?? []).map(Number).filter(Number.isInteger))];
+  ensure(ids.length > 0, '请选择要处理的申报', 400, 'EMPTY_SELECTION');
+  ensure(ids.length <= 100, '单次最多处理 100 份申报', 400, 'TOO_MANY');
+
+  return db.tx(() => {
+    const results = [];
+    for (const id of ids) {
+      const rep = db.one('SELECT * FROM abnormal_reports WHERE id = ?', id);
+      ensure(rep, `申报 ${id} 不存在`, 404, 'REPORT_NOT_FOUND');
+      ensure(rep.status === 'pending' || rep.status === 'needs_info', `申报 ${id} 已经处理过`, 409, 'INVALID_STATUS');
+
+      const at = nowIso();
+      const minutes = retentionMinutes(db);
+      const deleteAfter = action === 'accept'
+        ? new Date(Date.parse(at) + minutes * 60_000).toISOString()
+        : null;
+
+      db.run(
+        `UPDATE abnormal_reports SET status = ?, reviewer_id = ?, reviewed_at = ?, review_note = ?,
+                delete_after = ?, version = version + 1, updated_at = ? WHERE id = ?`,
+        action === 'accept' ? 'accepted' : 'rejected', actor.id, at,
+        note?.trim() || null, deleteAfter, at, id
+      );
+
+      const act = loadActivity(db, rep.activity_id);
+      const items = db.all('SELECT * FROM abnormal_report_items WHERE report_id = ?', id);
+
+      let recorded = null;
+      if (action === 'accept') {
+        recorded = recordFromReport(db, actor, rep, items, at);
+        if (recorded.recorded > 0 || recorded.adjusted > 0) {
+          db.run("UPDATE abnormal_reports SET status = 'recorded' WHERE id = ?", id);
+        }
+      }
+
+      notifyUser(db, rep.submitted_by, {
+        category: 'report',
+        eventKey: `report.decided:${id}:${action}`,
+        title: `${action === 'accept' ? '申报已认可' : '申报被驳回'}：${act.title}`,
+        body: action === 'accept'
+          ? `已认可这份申报。图片将在 ${minutes} 分钟后自动删除，单子与文字说明保留。`
+          : `原因：${(note ?? '').trim()}。可以补正后重新提交一份。`,
+        link: `/manage/${act.id}`
+      });
+      for (const it of items) {
+        if (it.student_id === rep.submitted_by) continue;
+        notifyUser(db, it.student_id, {
+          category: 'report',
+          eventKey: `report.decided:${id}:${it.student_id}`,
+          title: `${action === 'accept' ? '涉及你的申报已认可' : '涉及你的申报被驳回'}：${act.title}`,
+          body: action === 'accept' ? '劳动时会按核实结果处理。' : `原因：${(note ?? '').trim()}`,
+          link: '/my/reports'
+        });
+      }
+
+      db.audit({
+        actorId: actor.id, action: `report.${action}`, targetType: 'report', targetId: id,
+        detail: { activityId: act.id, note: note ?? null, deleteAfter, recorded, batch: true }
+      });
+
+      results.push({
+        reportId: id,
+        status: recorded && (recorded.recorded > 0 || recorded.adjusted > 0) ? 'recorded' : (action === 'accept' ? 'accepted' : 'rejected')
+      });
+    }
+
+    return { decided: results.length, results };
+  });
 }

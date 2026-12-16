@@ -6,6 +6,7 @@ import { extractStructured } from '../modules/plan-extract.mjs';
 
 const goodInput = {
   title: '校园绿化带除草与养护',
+  category: 'campus_labor',
   contact_phone: '13800000000',
   background: '实践园杂草较多，影响使用',
   content: '分三组轮换除草、修剪、补种',
@@ -13,14 +14,14 @@ const goodInput = {
   start_at: '2027-01-12T09:00',
   end_at: '2027-01-12T12:00',
   place: '校园实践园',
+  guide_teacher_id: 7,
   participant_capacity: 30,
   posts: [{ name: '现场引导', duties: '引导与秩序维护', capacity: 2, hours: 3 }]
 };
 
-test('指导老师选填：留空存 null，填入则存用户 id，填非整数报错', () => {
-  const empty = validatePlanForm(goodInput);
-  assert.equal(empty.errors.length, 0);
-  assert.equal(empty.payload.guide_teacher_id, null, '留空表示没有指导老师，不是缺填');
+test('指导老师固定必填：留空报错，填入存用户 id，填非整数报错', () => {
+  const empty = validatePlanForm({ ...goodInput, guide_teacher_id: null });
+  assert.ok(empty.errors.some((e) => e.includes('指导老师') && e.includes('必填')));
 
   const filled = validatePlanForm({ ...goodInput, guide_teacher_id: 7 });
   assert.equal(filled.payload.guide_teacher_id, 7);
@@ -42,7 +43,7 @@ test('完整表单通过校验，时长按小时输入并换算为内部分钟',
   assert.equal(unitHours, 0.5);
   assert.equal(payload.posts[0].hours, 3);
   assert.equal(payload.posts[0].preset_minutes, 180);
-  assert.equal(payload.category, null);
+  assert.equal(payload.category, 'campus_labor');
 });
 
 test('只填数字，不给单位；2.5 小时可接受', () => {
@@ -125,7 +126,7 @@ test('申请表用「小时」显示，空项显示破折号，能力要求显�
   });
   assert.ok(doc.includes('| 1 小时 |'), '120 分钟应显示为 1 小时');
   assert.ok(doc.includes('| 不限 |'));
-  assert.ok(doc.includes('| 活动类别 | — |'));
+  assert.ok(doc.includes('| 活动分类 | 校园劳动 |'));
   assert.ok(!doc.includes('undefined'));
   assert.ok(!doc.includes('null'));
   assert.ok(!/\d+\s*分钟/.test(doc), '申请表不应出现分钟，单位统一为小时');

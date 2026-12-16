@@ -11,7 +11,8 @@ function setup(role) {
   for (const id of [1,2]) db.run('INSERT INTO users(id,student_no,name,password_hash,created_at) VALUES(?,?,?,?,?)', id, `2024000${id}`, `测试${id}`, 'x', at);
   db.run('INSERT INTO user_roles(user_id,role,granted_at) VALUES(1,?,?)', role, at);
   db.run("INSERT INTO user_roles(user_id,role,granted_at) VALUES(2,'office',?)", at);
-  const payload = { title: '教师劳动实践', contact_phone: '13800000000', background: '实践', content: '维护', process: '集合、劳动、签退', start_at: new Date(Date.now()+72*3600000).toISOString(), end_at: new Date(Date.now()+75*3600000).toISOString(), place: 'B205', participant_capacity: 10, posts: [{ name:'引导', duties:'引导', capacity:1, preset_minutes:180 }] };
+  db.run("UPDATE users SET role_type = 'teacher' WHERE id = 2");
+  const payload = { guide_teacher_id: 2, title: '教师劳动实践', contact_phone: '13800000000', background: '实践', content: '维护', process: '集合、劳动、签退', start_at: new Date(Date.now()+72*3600000).toISOString(), end_at: new Date(Date.now()+75*3600000).toISOString(), place: 'B205', participant_capacity: 10, posts: [{ name:'引导', duties:'引导', capacity:1, preset_minutes:180 }] };
   return { db, payload, actor:{id:1} };
 }
 for (const role of ['teacher','reviewer']) test(`${role} submits directly to office; cannot publish before approval`, () => {

@@ -21,7 +21,7 @@ import { login, logout, resolveSession, changePassword, resetPasswordByAdmin } f
 import { DEMO_PASSWORD } from './core/seed.mjs';
 import { respondInvitation } from './modules/invitations.mjs';
 import { listInbox, unreadCount, markRead, readOne } from './modules/messages.mjs';
-import { importRoster, rosterSummary } from './modules/roster.mjs';
+import { importRoster, rosterSummary, importTeachers } from './modules/roster.mjs';
 import { listRules, updateRule, resetRule } from './modules/rules-admin.mjs';
 import {
   remapUnmapped, ingestStatus, importAttendanceCsv
@@ -29,13 +29,13 @@ import {
 import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable, setActivityCheckinWindow, checkinWindow } from './modules/checkin.mjs';
 import {
   createReport, listForActivity, listForStudent, listForAdmin, reportDetail,
-  decideReport, sweepAllEvidence
+  decideReport, decideReportsBatch, sweepAllEvidence
 } from './modules/reports.mjs';
 import { evidenceFile, MAX_BYTES as MAX_IMAGE_BYTES, MAX_IMAGES } from './modules/evidence.mjs';
 import {
-  generateDrafts, listRecords, approveRecords, listEndedActivities
+  generateDrafts, listRecords, approveRecords, listEndedActivities, importHoursBatch
 } from './modules/records.mjs';
-import { buildDetail, buildSummary, toCsv, fileNameOf, buildWorkbook } from './modules/export.mjs';
+import { buildDetail, buildSummary, toCsv, fileNameOf, buildWorkbook, detailColumns, summaryColumns } from './modules/export.mjs';
 import { review } from './modules/applications.mjs';
 import {
   listPublic, publicActivity, applyToActivity, myEnrollments, myInvitations,
@@ -45,7 +45,7 @@ import {
   myManagedActivities, activityEnrollments, setEligibilityFor, createPreview, confirmPreviewFor,
   sendInvitationFor, revokeInvitationFor, activityInvitations,
   saveReportDraft, loadReportDraft, clearReportDraft, lookupStudent,
-  adminListUsers
+  adminListUsers, setOfficePermission
 } from './modules/views.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -553,6 +553,14 @@ router.get('/api/admin/users', async (ctx) => {
   return { ok: true, ...adminListUsers(db, ctx.user, { scope }) };
 });
 
+router.post('/api/admin/users/:id/office', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const body = await readJson(ctx.req);
+  return { ok: true, ...setOfficePermission(db, ctx.user, {
+    userId: Number(ctx.params.id), enabled: body.enabled
+  }) };
+});
+
 // 管理员重置指定账号密码：回到统一初始密码，对方下次登录后强制自己改密。
 // 管理员不输入新密码——密码由被重置的账号本人登录后设置。
 router.post('/api/admin/users/:id/password', async (ctx) => {
@@ -564,11 +572,34 @@ router.post('/api/admin/users/:id/password', async (ctx) => {
   return { ok: true, ...r, initialPassword: DEMO_PASSWORD };
 });
 
-// 名册导入：整份校验，任何一行不合格则整份不写库
+// 名册导入：整份校验，任何一行不合格则整份不写库。
+// 支持两种来源：text（CSV 文本）或 bufferBase64（xlsx 文件的 base64）。
 router.post('/api/admin/roster/import', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const body = await readJson(ctx.req);
-  return { ok: true, ...importRoster(db, ctx.user, { text: body.text, dryRun: body.dryRun === true }) };
+  const body = await readJson(ctx.req, { maxBytes: 20 * 1024 * 1024 });
+  const buffer = body.bufferBase64 ? Buffer.from(body.bufferBase64, 'base64') : null;
+  return { ok: true, ...importRoster(db, ctx.user, { text: body.text ?? null, buffer, dryRun: body.dryRun === true }) };
+});
+
+// 老师账号导入：工号九位，管理员通道。支持 CSV 文本或 xlsx base64。
+router.post('/api/admin/teachers/import', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const body = await readJson(ctx.req, { maxBytes: 20 * 1024 * 1024 });
+  const buffer = body.bufferBase64 ? Buffer.from(body.bufferBase64, 'base64') : null;
+  return { ok: true, ...importTeachers(db, ctx.user, { text: body.text ?? null, buffer, dryRun: body.dryRun === true }) };
+});
+
+// 导出可选列清单：前端把表格标题做成多选
+router.get('/api/admin/export/columns', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  return { ok: true, detail: detailColumns(), summary: summaryColumns() };
+});
+
+// 年级列表：导出筛选用
+router.get('/api/admin/grades', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const rows = db.all("SELECT DISTINCT grade FROM users WHERE grade IS NOT NULL AND grade != '' ORDER BY grade");
+  return { ok: true, items: rows.map((r) => r.grade) };
 });
 
 // ── 异常申报（负责人提交 / 管理员审核） ────────────────────────────────
@@ -669,6 +700,17 @@ router.post('/api/admin/reports/:id/decision', async (ctx) => {
   }) };
 });
 
+// 批量审核异常申报：勾选多份一次性通过/驳回（学工在「待我审核」版面用）
+router.post('/api/reports/decision/batch', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const body = await readJson(ctx.req);
+  return { ok: true, ...decideReportsBatch(db, UPLOAD_ROOT, ctx.user, {
+    reportIds: body.reportIds,
+    action: body.action,
+    note: body.note ?? null
+  }) };
+});
+
 router.get('/api/admin/roster', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   return { ok: true, ...rosterSummary(db, ctx.user) };
@@ -706,21 +748,40 @@ router.post('/api/admin/records/approve', async (ctx) => {
   }) };
 });
 
+// 批量导入劳动时（「签到接入」版面 = 补录过往学时，不是签到记录）
+router.post('/api/admin/hours/import', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const body = await readJson(ctx.req, { maxBytes: 20 * 1024 * 1024 });
+  const buffer = body.bufferBase64 ? Buffer.from(body.bufferBase64, 'base64') : null;
+  return { ok: true, ...importHoursBatch(db, ctx.user, {
+    title: body.title,
+    workDate: body.workDate,
+    hours: body.hours,
+    text: body.text ?? null,
+    buffer
+  }) };
+});
+
 // 导出 CSV：范围由管理员手选，只含已正式记录的条目
 router.get('/api/admin/export', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const kind = ctx.query.kind === 'detail' ? 'detail' : 'summary';
   const filters = {
     year: ctx.query.year ?? null,
+    grade: ctx.query.grade ?? null,
     className: ctx.query.className ?? null,
     activityId: ctx.query.activityId ?? null,
     source: ctx.query.source ?? null
   };
+  // 列多选：?columns=name,studentNo,grade 逗号分隔；不传 = 全部列
+  const columns = ctx.query.columns
+    ? String(ctx.query.columns).split(',').map((s) => s.trim()).filter(Boolean)
+    : null;
 
   // xlsx：一个文件两张表（汇总 + 明细）。CSV 那边只能一个文件一张表，
   // 所以这边不是 kind 的二选一，而是两种都给。
   if (ctx.query.format === 'xlsx') {
-    const wb = buildWorkbook(db, ctx.user, filters);
+    const wb = buildWorkbook(db, ctx.user, filters, columns);
     const name = fileNameOf('ledger', wb.filters, 'xlsx');
     ctx.res.writeHead(200, {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -732,7 +793,7 @@ router.get('/api/admin/export', async (ctx) => {
     return undefined;
   }
 
-  const built = kind === 'detail' ? buildDetail(db, ctx.user, filters) : buildSummary(db, ctx.user, filters);
+  const built = kind === 'detail' ? buildDetail(db, ctx.user, filters, columns) : buildSummary(db, ctx.user, filters, columns);
   const csv = toCsv(built);
   const name = fileNameOf(kind, built.filters);
   ctx.res.writeHead(200, {

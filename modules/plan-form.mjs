@@ -13,8 +13,8 @@ export const PLAN_FIELDS = [
     help: '一句话说清做什么。不要写「有意义的活动」这类看不出内容的话。'
   },
   {
-    key: 'category', label: '活动类别', type: 'category', required: false,
-    help: '学校尚未确定分类标准，可以先空着；不填不影响提交。'
+    key: 'category', label: '活动分类', type: 'category', required: true,
+    help: '四选一：场馆运营维护、社会文化实践、校园劳动、其他。必选，不能空。'
   },
   {
     key: 'contact_phone', label: '联系电话', type: 'tel', required: true, max: 20,
@@ -49,8 +49,8 @@ export const PLAN_FIELDS = [
     help: '给学生看的补充，例如「东门进，三楼左转」。选填，留空不影响。'
   },
   {
-    key: 'guide_teacher_id', label: '指导老师（选填）', type: 'teacher', required: false,
-    help: '留空表示本活动没有指导老师。留空将无法在活动发布后调整场地或时间。'
+    key: 'guide_teacher_id', label: '指导老师', type: 'teacher', required: true,
+    help: '必须从系统内有效教师账号中选择，含具备学工权限的教师。'
   },
   {
     key: 'participant_capacity', label: '参与者名额', type: 'number', required: true, min: 1, max: 500,
@@ -140,11 +140,11 @@ export function validatePlanForm(input, options = {}) {
       payload[field.key] = n;
       continue;
     }
-    // 指导老师：从系统内的老师里选，存用户 id。留空即「没有指导老师」，不是「忘了填」。
+    // 指导老师固定必填；具体教师账号有效性由业务层查询数据库验证。
     if (field.type === 'teacher') {
       const n = Number(value);
       if (!Number.isInteger(n) || n <= 0) {
-        errors.push(`${field.label}：需从老师列表中选取，留空表示没有指导老师`);
+        errors.push(`${field.label}：需从老师列表中选取有效教师`);
         continue;
       }
       payload[field.key] = n;
@@ -174,6 +174,15 @@ export function validatePlanForm(input, options = {}) {
 
 const dash = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
 
+// 活动分类固定四项（与 core/migrations/014_categories.sql 对应），用于文档展示中文名。
+const CATEGORY_NAMES = {
+  venue_ops: '场馆运营维护',
+  social_practice: '社会文化实践',
+  campus_labor: '校园劳动',
+  other: '其他'
+};
+const categoryText = (code) => CATEGORY_NAMES[code] ?? dash(code);
+
 const fmtTime = (v) => {
   if (!v) return '—';
   const d = new Date(v);
@@ -202,7 +211,7 @@ export function renderPlanDocument(payload, meta = {}) {
   lines.push('| 项目 | 内容 |');
   lines.push('| --- | --- |');
   lines.push(`| 活动主题 | ${dash(payload.title)} |`);
-  lines.push(`| 活动类别 | ${dash(payload.category)} |`);
+  lines.push(`| 活动分类 | ${categoryText(payload.category)} |`);
   lines.push(`| 申请人 | ${dash(meta.applicantName)} |`);
   lines.push(`| 学号 | ${dash(meta.applicantNo)} |`);
   lines.push(`| 班级 | ${dash(meta.applicantClass)} |`);

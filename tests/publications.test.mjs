@@ -79,6 +79,7 @@ function setup(payload, stage) {
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(3,'office',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(4,'admin',?)", AT);
   makeApproved(db, payload, stage);
+  db.run("UPDATE users SET role_type = 'teacher' WHERE id IN (2,3,5)");
   return db;
 }
 
@@ -374,8 +375,9 @@ test('放弃修改：活动恢复到修改前的已发布状态', () => {
 // ── 场地时间窄通道 ──────────────────────────────────────────────────────
 
 test('没有指导老师时，须由管理员协调同意才能调整', () => {
-  const db = setup(makePayload({ guide_teacher_id: null }));
+  const db = setup();
   const r = publishActivity(db, owner, { applicationId: 1 });
+  db.run('UPDATE activities SET guide_teacher_id = NULL WHERE id = ?', r.activityId);
 
   // 普通老师不能代替管理员作为同意人
   assert.throws(() => adjustSchedule(db, owner, {
@@ -394,8 +396,9 @@ test('没有指导老师时，须由管理员协调同意才能调整', () => {
 });
 
 test('没有指导老师时，负责人可以把协调请求转给管理员', () => {
-  const db = setup(makePayload({ guide_teacher_id: null }));
+  const db = setup();
   const r = publishActivity(db, owner, { applicationId: 1 });
+  db.run('UPDATE activities SET guide_teacher_id = NULL WHERE id = ?', r.activityId);
   const res = requestAdjustmentHelp(db, owner, {
     activityId: r.activityId, note: '原场地被临时占用，需要换到 B301'
   });

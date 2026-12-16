@@ -8,6 +8,11 @@ import {
 
 const dash = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
 
+const CATEGORY_NAMES = {
+  venue_ops: '场馆运营维护', social_practice: '社会文化实践', campus_labor: '校园劳动', other: '其他'
+};
+const categoryText = (code) => CATEGORY_NAMES[code] ?? dash(code);
+
 const fmtTime = (v) => {
   if (!v) return '—';
   const d = new Date(v);
@@ -79,7 +84,7 @@ export async function renderPlanDocx(payload, meta = {}) {
 
   const kvRows = [
     ['活动主题', dash(payload.title)],
-    ['活动类别', dash(payload.category)],
+    ['活动分类', categoryText(payload.category)],
     ['申请人', dash(meta.applicantName)],
     ['学号', dash(meta.applicantNo)],
     ['班级', dash(meta.applicantClass)],

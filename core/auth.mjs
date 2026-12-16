@@ -115,6 +115,9 @@ export function publicUser(db, u) {
     studentNo: u.student_no,
     name: u.name,
     className: u.class_name,
+    grade: u.grade ?? null,
+    gender: u.gender ?? null,
+    roleType: u.role_type ?? 'student',
     mustChangePassword: u.must_change === 1,
     roles: roles.map((r) => r.role),
     scopeClass: roles.map((r) => r.scope_class).filter(Boolean)

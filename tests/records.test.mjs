@@ -15,8 +15,8 @@ function setup() {
   const db = openDb(':memory:');
   ensureRules(db, AT);
 
-  db.run("INSERT INTO users(id, student_no, name, password_hash, created_at) VALUES(1,'20240001','管理员','x',?)", AT);
-  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'admin',?)", AT);
+  db.run("INSERT INTO users(id, student_no, name, password_hash, created_at) VALUES(1,'20240001','学工','x',?)", AT);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'office',?)", AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(2,'20240002','负责人','数学 1 班','x',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(2,'owner',?)", AT);
   for (let i = 3; i <= 6; i += 1) {
@@ -45,7 +45,7 @@ function setup() {
   admit(4, 'worker', 301);
   admit(5, 'participant');
 
-  return { db, admin: { id: 1 }, owner: { id: 2 } };
+  return { db, office: { id: 1 }, owner: { id: 2 } };
 }
 
 /** 造一份已认可的缺席申报（直接写库，单测关心的是记录侧的反应）。 */
@@ -62,45 +62,45 @@ function acceptedAbsence(db, studentId) {
 }
 
 test('只为工作人员生成草案，参与者不生成', () => {
-  const { db, admin } = setup();
-  const r = generateDrafts(db, admin, 200);
+  const { db, office } = setup();
+  const r = generateDrafts(db, office, 200);
   assert.equal(r.created, 2, '两名工作人员');
   assert.equal(r.skippedParticipants, 1);
   assert.match(r.participantNote, /参与者/);
-  const rows = listRecords(db, admin);
+  const rows = listRecords(db, office);
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map((x) => x.suggestedMinutes), [120, 120]);
 });
 
 test('重复生成不翻倍（幂等）', () => {
-  const { db, admin } = setup();
-  generateDrafts(db, admin, 200);
-  const again = generateDrafts(db, admin, 200);
+  const { db, office } = setup();
+  generateDrafts(db, office, 200);
+  const again = generateDrafts(db, office, 200);
   assert.equal(again.created, 0);
   assert.equal(again.kept, 2);
   assert.equal(db.one('SELECT COUNT(*) AS n FROM participations').n, 2);
 });
 
 test('活动没结束不能生成', () => {
-  const { db, admin } = setup();
+  const { db, office } = setup();
   db.run("UPDATE activities SET end_at = ? WHERE id = 200", new Date(Date.now() + 86_400_000).toISOString());
-  assert.throws(() => generateDrafts(db, admin, 200), /还没结束/);
+  assert.throws(() => generateDrafts(db, office, 200), /还没结束/);
 });
 
-test('只有管理员能生成和批准', () => {
-  const { db, admin, owner } = setup();
-  assert.throws(() => generateDrafts(db, owner, 200), /只有管理员/);
-  generateDrafts(db, admin, 200);
-  const rows = listRecords(db, admin);
-  assert.throws(() => approveRecords(db, owner, { participationIds: [rows[0].participationId] }), /只有管理员/);
+test('只有学工能生成和批准', () => {
+  const { db, office, owner } = setup();
+  assert.throws(() => generateDrafts(db, owner, 200), /只有学工/);
+  generateDrafts(db, office, 200);
+  const rows = listRecords(db, office);
+  assert.throws(() => approveRecords(db, owner, { participationIds: [rows[0].participationId] }), /只有学工/);
 });
 
 test('已认可的缺席申报：建议值记 0 并标明原因', () => {
-  const { db, admin } = setup();
+  const { db, office } = setup();
   acceptedAbsence(db, 4);
-  const r = generateDrafts(db, admin, 200);
+  const r = generateDrafts(db, office, 200);
   assert.equal(r.absent, 1);
-  const rows = listRecords(db, admin);
+  const rows = listRecords(db, office);
   const absent = rows.find((x) => x.studentId === 4);
   assert.equal(absent.suggestedMinutes, 0);
   assert.equal(absent.abnormal, true);
@@ -108,43 +108,43 @@ test('已认可的缺席申报：建议值记 0 并标明原因', () => {
 });
 
 test('批准后写入正式统计，学生端能看到', () => {
-  const { db, admin } = setup();
-  generateDrafts(db, admin, 200);
-  const rows = listRecords(db, admin);
-  const res = approveRecords(db, admin, { participationIds: rows.map((r) => r.participationId) });
+  const { db, office } = setup();
+  generateDrafts(db, office, 200);
+  const rows = listRecords(db, office);
+  const res = approveRecords(db, office, { participationIds: rows.map((r) => r.participationId) });
   assert.equal(res.approved, 2);
 
   assert.equal(db.one('SELECT COUNT(*) AS n FROM ledger').n, 2);
-  assert.equal(listRecords(db, admin).length, 0, '批准后不再出现在待批清单');
+  assert.equal(listRecords(db, office).length, 0, '批准后不再出现在待批清单');
   const s = summary(db, 3);
   assert.equal(s.totalMinutes, 120);
   assert.equal(formalRecords(db, { studentId: 3 })[0].title, '已结束的活动');
 });
 
 test('重复批准不会产生第二条正式记录', () => {
-  const { db, admin } = setup();
-  generateDrafts(db, admin, 200);
-  const ids = listRecords(db, admin).map((r) => r.participationId);
-  approveRecords(db, admin, { participationIds: ids });
-  const again = approveRecords(db, admin, { participationIds: ids });
+  const { db, office } = setup();
+  generateDrafts(db, office, 200);
+  const ids = listRecords(db, office).map((r) => r.participationId);
+  approveRecords(db, office, { participationIds: ids });
+  const again = approveRecords(db, office, { participationIds: ids });
   assert.equal(again.approved, 0);
   assert.equal(db.one('SELECT COUNT(*) AS n FROM ledger').n, 2);
   assert.equal(summary(db, 3).totalMinutes, 120);
 });
 
 test('整批事务：有一条不存在就整批不写', () => {
-  const { db, admin } = setup();
-  generateDrafts(db, admin, 200);
-  const ids = listRecords(db, admin).map((r) => r.participationId);
-  assert.throws(() => approveRecords(db, admin, { participationIds: [...ids, 9999] }), /不存在/);
+  const { db, office } = setup();
+  generateDrafts(db, office, 200);
+  const ids = listRecords(db, office).map((r) => r.participationId);
+  assert.throws(() => approveRecords(db, office, { participationIds: [...ids, 9999] }), /不存在/);
   assert.equal(db.one('SELECT COUNT(*) AS n FROM ledger').n, 0, '不能只写一半');
 });
 
 test('学年按发生日期换算，不按批准日期', () => {
-  const { db, admin } = setup();
-  generateDrafts(db, admin, 200);
-  const rows = listRecords(db, admin);
-  approveRecords(db, admin, { participationIds: rows.map((r) => r.participationId) });
+  const { db, office } = setup();
+  generateDrafts(db, office, 200);
+  const rows = listRecords(db, office);
+  approveRecords(db, office, { participationIds: rows.map((r) => r.participationId) });
   const years = db.all('SELECT DISTINCT year FROM ledger').map((r) => r.year);
   assert.deepEqual(years, ['2026-2027']);
 });

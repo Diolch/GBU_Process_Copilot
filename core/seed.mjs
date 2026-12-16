@@ -22,27 +22,30 @@ function dayAfter(days) {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
+// 账号三类：admin（管理员）、teacher（老师，九位工号）、student（学生，八位学号）。
+// 老师自带审核：张老师一级审核（reviewer）、李老师学工审核（office）——对应「老师自带审核功能」。
+// 学生添加年级/性别，供名册导入格式（姓名/学号/年级/班级/性别）对齐演示。
 const PEOPLE = [
   {
-    no: '20240001', name: '管理员', roles: ['admin'],
+    no: '202400001', name: '管理员', roleType: 'admin', roles: ['admin'],
     email: 'admin@gbu.edu.cn', wechat: 'gbu_admin', note: '工作日 9:00–17:30；账号与名册问题找他'
   },
   {
-    no: '20240002', name: '张老师', roles: ['reviewer'],
+    no: '202400002', name: '张老师', roleType: 'teacher', roles: ['reviewer'],
     email: 'zhang@ gbu.edu.cn'.replace(' ', ''), wechat: 'zhang_gbu', note: '工作日 14:00–17:00 回复；一级审核'
   },
   {
-    no: '20240003', name: '李老师', roles: ['office'],
+    no: '202400003', name: '李老师', roleType: 'teacher', roles: ['reviewer', 'office'],
     email: 'li@gbu.edu.cn', wechat: 'li_gbu', note: '学工办，工作日 9:00–12:00；学工审核'
   },
   // 他名下已有一场发布的活动（见下方 seed），所以同时具备负责人身份
-  { no: '20240004', name: '陈知远', roles: ['student', 'owner'], className: '数学 1 班' },
-  { no: '20240005', name: '林秋白', roles: ['student'], className: '数学 1 班' },
-  { no: '20240006', name: '周予安', roles: ['student'], className: '数学 2 班' },
-  { no: '20240007', name: '许照', roles: ['student'], className: '物理 1 班' },
-  { no: '20240008', name: '邓意', roles: ['student'], className: '物理 1 班' },
-  { no: '20240009', name: '沈砚清', roles: ['student'], className: '化学 1 班' },
-  { no: '20240010', name: '顾行舟', roles: ['student'], className: '化学 1 班' }
+  { no: '20240004', name: '陈知远', roleType: 'student', roles: ['student', 'owner'], className: '数学 1 班', grade: '2024级', gender: '男' },
+  { no: '20240005', name: '林秋白', roleType: 'student', roles: ['student'], className: '数学 1 班', grade: '2024级', gender: '女' },
+  { no: '20240006', name: '周予安', roleType: 'student', roles: ['student'], className: '数学 2 班', grade: '2024级', gender: '男' },
+  { no: '20240007', name: '许照', roleType: 'student', roles: ['student'], className: '物理 1 班', grade: '2024级', gender: '男' },
+  { no: '20240008', name: '邓意', roleType: 'student', roles: ['student'], className: '物理 1 班', grade: '2024级', gender: '女' },
+  { no: '20240009', name: '沈砚清', roleType: 'student', roles: ['student'], className: '化学 1 班', grade: '2024级', gender: '女' },
+  { no: '20240010', name: '顾行舟', roleType: 'student', roles: ['student'], className: '化学 1 班', grade: '2024级', gender: '男' }
 ];
 
 export function seedDemo(db, { password = DEMO_PASSWORD } = {}) {
@@ -59,9 +62,11 @@ export function seedDemo(db, { password = DEMO_PASSWORD } = {}) {
     for (const p of PEOPLE) {
       const r = db.run(
         `INSERT INTO users(student_no, name, class_name, password_hash, must_change,
+                           role_type, grade, gender,
                            work_email, work_wechat, contact_note, created_at)
-         VALUES(?,?,?,?,0,?,?,?,?)`,
+         VALUES(?,?,?,?,0,?,?,?,?,?,?,?)`,
         p.no, p.name, p.className ?? null, hash,
+        p.roleType ?? 'student', p.grade ?? null, p.gender ?? null,
         p.email ?? null, p.wechat ?? null, p.note ?? null, at
       );
       const id = Number(r.lastInsertRowid);
@@ -80,7 +85,7 @@ export function seedDemo(db, { password = DEMO_PASSWORD } = {}) {
     const endLocal = `${dayAfter(5)}T12:00`;
     const payload = {
       title: '校园绿化带除草与养护',
-      category: null,
+      category: 'campus_labor',
       contact_phone: '13800000000',
       background: '东侧绿化带杂草过高，影响通行视线，也压住了新栽的灌木。',
       content: '分三组清理 A/B/C 三段，清除杂草与枯枝，清运至垃圾集中点，最后统一浇水。',
@@ -89,7 +94,7 @@ export function seedDemo(db, { password = DEMO_PASSWORD } = {}) {
       end_at: endLocal,
       place: 'B205',
       place_note: '东门进，三楼左转，从消防通道下到绿化带',
-      guide_teacher_id: null,
+      guide_teacher_id: reviewerId,
       participant_capacity: 20,
       posts: [
         { name: '现场引导', duties: '引导参与者到达作业区、维持秩序、清点人数', requirements: null, capacity: 2, preset_minutes: 180, work_start: '08:45', work_end: '11:45' },
@@ -101,9 +106,9 @@ export function seedDemo(db, { password = DEMO_PASSWORD } = {}) {
     };
 
     const app = db.run(
-      `INSERT INTO applications(owner_id, title, current_stage, version, created_at, updated_at)
-       VALUES(?,?, 'approved', 3, ?, ?)`,
-      ownerId, payload.title, at, at
+      `INSERT INTO applications(owner_id, title, category_code, current_stage, version, created_at, updated_at)
+       VALUES(?,?,?, 'approved', 3, ?, ?)`,
+      ownerId, payload.title, payload.category, at, at
     );
     const applicationId = Number(app.lastInsertRowid);
 
@@ -122,10 +127,10 @@ export function seedDemo(db, { password = DEMO_PASSWORD } = {}) {
     const startUtc = toUtcIso(startLocal);
     const endUtc = toUtcIso(endLocal);
     const act = db.run(
-      `INSERT INTO activities(application_id, owner_id, title, content, place, place_key, place_note,
+      `INSERT INTO activities(application_id, owner_id, title, category_code, content, place, place_key, place_note,
                               start_at, end_at, participant_capacity, status, version)
-       VALUES(?,?,?,?,?,?,?,?,?,?, 'published', 1)`,
-      applicationId, ownerId, payload.title, payload.content, payload.place, 'b205', payload.place_note,
+       VALUES(?,?,?,?,?,?,?,?,?,?,?, 'published', 1)`,
+      applicationId, ownerId, payload.title, payload.category, payload.content, payload.place, 'b205', payload.place_note,
       startUtc, endUtc, payload.participant_capacity
     );
     const activityId = Number(act.lastInsertRowid);

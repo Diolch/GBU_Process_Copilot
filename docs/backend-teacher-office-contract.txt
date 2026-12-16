@@ -1,0 +1,28 @@
+# 教师与学工权限后端接口（已实现）
+
+POST /api/admin/users/:id/office
+- 请求：{ "enabled": true|false }，只接受严格 boolean。
+- 返回：{ ok:true, userId:number, office:boolean, reviewer:true, changed:boolean }。
+- 模块：modules/views.mjs export setOfficePermission(db, actor, {userId, enabled})。
+- 实时查询数据库中的 active admin 身份，不信任 actor.roles；仅允许教师目标。
+- 增撤仅改变 office；始终保留/修复 reviewer。相同状态重复请求 changed=false，不追加审计。
+- 实际变化写 audit action=user.office_permission，含 before/after。
+- 错误码：NOT_ADMIN(403)、INVALID_USER_ID(400)、BAD_TYPE(400)、USER_NOT_FOUND(404)、NOT_TEACHER(400)。
+
+GET /api/admin/users?scope=reviewers
+- item 现有字段保留，增加 roleType、isTeacher、office。
+- 全体教师纳入审核员清单；office 切换 UI 仅对 isTeacher=true 显示。
+
+GET /api/reviewers 与 GET /api/staff
+- 两者均返回全体 active 教师，包含 office 和没有 reviewer 行的教师，去重，不含纯管理员。
+- 教师资格：users.role_type='teacher' 或显式 user_roles.teacher（兼容旧数据）；单有 office/reviewer/admin 不冒充教师。
+
+指导老师固定必填
+- payload.guide_teacher_id 必须是正整数，目标 active 且为教师。
+- 初次提交、打回重提、提交修改稿、最终发布的底层业务函数均验证，前端不能绕过。
+- 错误码 GUIDE_REQUIRED / GUIDE_NOT_FOUND / GUIDE_NOT_TEACHER。
+- 不做“默认随一级审核”：由前端实现。
+- activity.guide_teacher_required 已从默认与可配置列表移除；历史键更新/重置返回 FIXED_BUSINESS_RULE；不改历史配置值冒充业务规则。
+
+迁移 015_teacher_reviewer.sql：现存教师补授 reviewer（office 保留），不修改运行库。
+种子：office 教师同时拥有 reviewer，示例活动填写有效指导老师。

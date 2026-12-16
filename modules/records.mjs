@@ -1,7 +1,7 @@
-// 参与记录与管理员批准
+// 参与记录与学工批准
 //
-// 链路：活动结束后，管理员点「生成记录草案」→ 每人一行草案（建议值＝岗位预设劳动时）
-//       → 管理员批准 → 写 ledger（正式记录，唯一来源是这张表）→ 学生端才看得到。
+// 链路：活动结束后，学工点「生成记录草案」→ 每人一行草案（建议值＝岗位预设劳动时）
+//       → 学工批准 → 写 ledger（正式记录，唯一来源是这张表）→ 学生端才看得到。
 //
 // 三条边界，都是被设计文档卡住的：
 //   1. 只生成工作人员。参与者不自动生成记录——口径已定（2026-12-14）：
@@ -19,6 +19,11 @@ import { academicYearLabel, DEFAULT_TZ_OFFSET, formatSchoolTime, parseSchoolTime
 function offsetOf(db) {
   const v = db.rule('school.timezone_offset');
   return typeof v === 'string' && v ? v : DEFAULT_TZ_OFFSET;
+}
+
+/** 能否批准劳动时：仅具备学工审核权限（office）的人；admin 本身不授予审批权。 */
+function canApprove(db, actor) {
+  return hasRole(db, actor.id, 'office');
 }
 
 function academicYearOf(db, occurredOn) {
@@ -62,7 +67,7 @@ function absenceOf(db, activityId, studentId) {
  * 幂等：同一个人同一个活动只会有一行草案，重复点不会翻倍。
  */
 export function generateDrafts(db, actor, activityId) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以生成参与记录', 403, 'NOT_ADMIN');
+  ensure(canApprove(db, actor), '只有学工可以生成参与记录', 403, 'NOT_AUTHORIZED');
   const act = loadActivity(db, activityId);
   ensure(parseSchoolTime(act.end_at) <= Date.now(), '活动还没结束，不能生成参与记录', 409, 'NOT_ENDED');
 
@@ -153,7 +158,7 @@ export function generateDrafts(db, actor, activityId) {
       skippedParticipants: participantAdmitted,
       // 没生成参与者的原因要说清楚，不能让管理员以为系统漏了
       participantNote: participantAdmitted > 0
-        ? `有 ${participantAdmitted} 名参与者未生成记录：参与者不自动获得劳动时，要拿只能由负责人提交异常申报、由管理员核实后记录。`
+        ? `有 ${participantAdmitted} 名参与者未生成记录：参与者不自动获得劳动时，要拿只能由负责人提交异常申报、由学工核实后记录。`
         : null
     };
   });
@@ -161,7 +166,7 @@ export function generateDrafts(db, actor, activityId) {
 
 /** 待批准清单（默认只看 submitted）。 */
 export function listRecords(db, actor, { status = 'submitted', activityId = null } = {}) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以查看参与记录', 403, 'NOT_ADMIN');
+  ensure(canApprove(db, actor) || hasRole(db, actor.id, 'admin'), '只有学工或管理员可以查看参与记录', 403, 'NOT_AUTHORIZED');
   const rows = db.all(
     `SELECT p.*, u.name, u.student_no, u.class_name, a.title,
             post.name AS post_name, post.preset_minutes
@@ -196,7 +201,7 @@ export function listRecords(db, actor, { status = 'submitted', activityId = null
  * ledger 的 ref_key 用参与记录编号，重复批准不会产生第二条正式记录。
  */
 export function approveRecords(db, actor, { participationIds, note = null } = {}) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以批准记录', 403, 'NOT_ADMIN');
+  ensure(canApprove(db, actor), '只有学工可以批准记录', 403, 'NOT_AUTHORIZED');
   const ids = [...new Set((participationIds ?? []).map(Number).filter(Number.isInteger))];
   ensure(ids.length > 0, '请选择要批准的记录', 400, 'EMPTY_SELECTION');
   ensure(ids.length <= 500, '单次最多批准 500 条', 400, 'TOO_MANY');
@@ -252,7 +257,7 @@ export function formalRecords(db, { studentId = null } = {}) {
 
 /** 已结束、可以生成记录的活动（管理台下拉用）。 */
 export function listEndedActivities(db, actor) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以查看', 403, 'NOT_ADMIN');
+  ensure(canApprove(db, actor) || hasRole(db, actor.id, 'admin'), '只有学工或管理员可以查看已结束活动', 403, 'NOT_AUTHORIZED');
   const at = nowIso();
   return db.all(
     `SELECT id AS activityId, title, end_at AS endAt, status
@@ -260,4 +265,139 @@ export function listEndedActivities(db, actor) {
       ORDER BY end_at DESC LIMIT 100`,
     at
   ).map((a) => ({ ...a, endText: formatSchoolTime(a.endAt, offsetOf(db)) }));
+}
+
+// ── 批量导入劳动时（「签到接入」版面） ──────────────────────────────────
+// 场景：把过往的历史劳动时一次性补录进系统（不是签到记录）。
+// 管理员填一个「活动名称 + 活动日期 + 统一劳动时」，再导入一份学生清单
+// （学号、姓名、年级），系统为每个人直接生成一条「已记录」的参与认定与统计，
+// 相当于学校统一发放劳动时。来源统一记 source='school_batch'。
+
+const STUDENT_NO_RE = /^\d{8}$/;
+
+/**
+ * 解析批量导入的清单。列：学号、姓名（、年级，选填）。
+ * 返回 { rows, errors }。纯函数，便于单独测。
+ */
+export function parseHoursRows(text) {
+  return parseHoursText(text ?? '');
+}
+
+function parseHoursText(text) {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = raw.split('\n');
+  const rows = [];
+  const errors = [];
+  const seen = new Set();
+
+  const split = (line) => {
+    const cells = [];
+    let cur = '';
+    let quoted = false;
+    const sep = line.includes('\t') && !line.includes(',') ? '\t' : ',';
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (quoted) {
+        if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i += 1; } else quoted = false; }
+        else cur += ch;
+      } else if (ch === '"') quoted = true;
+      else if (ch === sep) { cells.push(cur); cur = ''; }
+      else cur += ch;
+    }
+    cells.push(cur);
+    return cells.map((c) => c.trim());
+  };
+
+  lines.forEach((line, idx) => {
+    const lineNo = idx + 1;
+    if (!line.trim()) return;
+    const cells = split(line);
+    if (cells.length && (cells[0] === '学号' || cells.join('').includes('学号'))) return;
+    const [studentNo = '', name = '', grade = ''] = cells;
+    if (cells.length < 2) {
+      errors.push({ line: lineNo, studentNo, reason: '列数不足，应为「学号,姓名,年级」' });
+      return;
+    }
+    if (!STUDENT_NO_RE.test(studentNo)) {
+      errors.push({ line: lineNo, studentNo, reason: `学号必须是八位数字，实际是「${studentNo}」` });
+      return;
+    }
+    if (!name) { errors.push({ line: lineNo, studentNo, reason: '姓名为空' }); return; }
+    if (seen.has(studentNo)) {
+      errors.push({ line: lineNo, studentNo, reason: `学号与前面的行重复` });
+      return;
+    }
+    seen.add(studentNo);
+    rows.push({ line: lineNo, studentNo, name, grade: grade || null });
+  });
+
+  if (!lines.some((l) => l.trim())) errors.push({ line: 1, studentNo: '', reason: '文件是空的' });
+  return { rows, errors };
+}
+
+/**
+ * 批量导入劳动时。学工专用。
+ * input: { title, workDate, hours, text } 或 { title, workDate, hours, buffer }
+ * 每人生成一条 source='school_batch' 的已记录参与认定 + 统计。
+ * 整份校验：有学号对不上或格式错，整份不写库。
+ */
+export function importHoursBatch(db, actor, { title, workDate, hours, text = null, buffer = null } = {}) {
+  ensure(canApprove(db, actor), '只有学工可以导入劳动时', 403, 'NOT_AUTHORIZED');
+  ensure(typeof title === 'string' && title.trim(), '活动名称不能为空', 400, 'TITLE_REQUIRED');
+  ensure(workDate && !Number.isNaN(Date.parse(workDate)), '活动日期无法识别', 400, 'BAD_DATE');
+  const h = Number(hours);
+  ensure(Number.isFinite(h) && h > 0 && h <= 24, '劳动时必须大于 0 且不超过 24 小时', 400, 'BAD_HOURS');
+  const minutes = Math.round(h * 60);
+
+  const { rows, errors } = parseHoursText(text ?? '');
+  if (errors.length) return { imported: false, total: rows.length + errors.length, recorded: 0, errors };
+  ensure(rows.length > 0, '文件里没有可导入的行', 400, 'EMPTY_ROSTER');
+  ensure(rows.length <= 5000, '单次最多导入 5000 行', 400, 'TOO_MANY_ROWS');
+
+  const occurredOn = String(workDate).slice(0, 10);
+  const year = academicYearOf(db, occurredOn);
+  const at = nowIso();
+
+  // 先核对学号都能对上，有对不上的整份不写
+  const unmatched = [];
+  const resolved = [];
+  for (const r of rows) {
+    const u = db.one("SELECT id, name FROM users WHERE student_no = ? AND role_type = 'student'", r.studentNo);
+    if (!u) { unmatched.push({ line: r.line, studentNo: r.studentNo, reason: '学号不在名册里' }); continue; }
+    resolved.push({ ...r, id: u.id, dbName: u.name });
+  }
+  if (unmatched.length) {
+    return { imported: false, total: rows.length, recorded: 0, errors: unmatched };
+  }
+
+  return db.tx(() => {
+    let recorded = 0;
+    for (const r of resolved) {
+      const extRef = `hoursbatch:${title.trim()}:${occurredOn}:${r.studentNo}`;
+      // 幂等：同一个人同一次导入不重复写
+      const exists = db.one("SELECT id FROM participations WHERE source = 'school_batch' AND ext_ref = ?", extRef);
+      if (exists) continue;
+
+      const p = db.run(
+        `INSERT INTO participations(source, student_id, occurred_on, suggested_minutes, final_minutes,
+                                    status, ext_ref, submitted_by, submitted_at, version)
+         VALUES('school_batch', ?, ?, ?, ?, 'recorded', ?, ?, ?, 1)`,
+        r.id, occurredOn, minutes, minutes, extRef, actor.id, at
+      );
+      const pid = Number(p.lastInsertRowid);
+      db.run(
+        `INSERT INTO ledger(student_id, source, participation_id, minutes, year, ref_key, recorded_by, recorded_at)
+         VALUES(?, 'school_batch', ?, ?, ?, ?, ?, ?)`,
+        r.id, pid, minutes, year, `hoursbatch:${pid}`, actor.id, at
+      );
+      recorded += 1;
+    }
+
+    db.audit({
+      actorId: actor.id, action: 'record.import_hours', targetType: 'school_batch', targetId: null,
+      detail: { title: title.trim(), workDate: occurredOn, hours: h, total: resolved.length, recorded }
+    });
+
+    return { imported: true, total: resolved.length, recorded, errors: [] };
+  });
 }

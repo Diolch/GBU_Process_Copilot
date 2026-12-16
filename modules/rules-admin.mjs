@@ -22,7 +22,6 @@ const META = {
   'activity.revise_deadline_hours': ['开始前多久禁止改时间地点', '只约束负责人改时间地点，不影响学生报名'],
   'activity.cancel_deadline_hours': ['活动最晚提前多久可取消', '过了这个时点负责人不能取消活动'],
   'activity.schedule_adjust_limit': ['调整时间/场地次数上限', '用尽后只能取消活动重新申请'],
-  'activity.guide_teacher_required': ['指导老师必填', '打开后申请活动时必须填指导老师'],
   'place.code_pattern': ['场地编号格式（正则）', '留空则不校验格式，只校验非空；填了必须写对正则，否则发布时报错'],
   'place.conflict_boundary': ['场地重叠边界', 'half_open=前一场结束时刻可作为后一场开始时刻'],
   'labor_time.unit_hours': ['劳动时最小单位（小时）', '表单步长与校验都从这里读'],
@@ -110,7 +109,7 @@ export function listRules(db, actor) {
   const byKey = new Map(rows.map((r) => [r.key, r]));
   const keys = [...new Set([...rows.map((r) => r.key), ...DEFAULT_RULES.map((r) => r.key)])];
 
-  return keys.map((key) => {
+  return keys.filter(key => key !== 'activity.guide_teacher_required').map((key) => {
     const row = byKey.get(key);
     const def = defaultsByKey.get(key);
     const value = row ? parseValue(row.value) : def?.value ?? null;
@@ -144,6 +143,7 @@ export function listRules(db, actor) {
 export function updateRule(db, actor, { key, value } = {}) {
   ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以修改规则', 403, 'NOT_ADMIN');
   ensure(typeof key === 'string' && key, '缺少规则名', 400, 'KEY_REQUIRED');
+  ensure(key !== 'activity.guide_teacher_required', '指导老师必填是固定业务规则，不可配置', 400, 'FIXED_BUSINESS_RULE');
   const def = defaultsByKey.get(key);
   ensure(def, `没有这条规则：${key}`, 404, 'RULE_NOT_FOUND');
 
@@ -215,6 +215,7 @@ export function updateRule(db, actor, { key, value } = {}) {
 /** 恢复默认：把值改回出厂设置，仍记为一次修改（有痕）。 */
 export function resetRule(db, actor, { key } = {}) {
   ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以重置规则', 403, 'NOT_ADMIN');
+  ensure(key !== 'activity.guide_teacher_required', '指导老师必填是固定业务规则，不可配置', 400, 'FIXED_BUSINESS_RULE');
   const def = defaultsByKey.get(key);
   ensure(def, `没有这条规则：${key}`, 404, 'RULE_NOT_FOUND');
 

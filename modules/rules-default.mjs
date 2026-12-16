@@ -56,13 +56,6 @@ export const DEFAULT_RULES = [
     note: '每次调整必须记录同意的指导老师与同意时刻；用尽后只能取消活动重新申请'
   },
   {
-    key: 'activity.guide_teacher_required',
-    value: false,
-    status: 'product_default',
-    source: '博士 2026-12-11 20:40：指导老师为选填项',
-    note: '留空时，活动发布后不能走场地时间调整通道'
-  },
-  {
     key: 'place.code_pattern',
     value: null,
     status: 'unconfirmed',

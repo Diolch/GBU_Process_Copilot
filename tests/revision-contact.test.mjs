@@ -18,6 +18,7 @@ function localIn(h) {
 
 const payload = (over = {}) => ({
   title: '绿化养护',
+  category: 'campus_labor',
   contact_phone: '13800000000',
   background: 'x',
   content: 'y',
@@ -26,6 +27,7 @@ const payload = (over = {}) => ({
   end_at: localIn(75),
   place: 'B205',
   place_note: '东门进',
+  guide_teacher_id: 2,
   participant_capacity: 10,
   posts: [{ name: '引导', duties: '维持秩序', requirements: null, capacity: 2, preset_minutes: 180 }],
   ...over
@@ -48,6 +50,7 @@ function setup(over = {}) {
     JSON.stringify(payload(over)), AT);
   db.run("INSERT INTO review_steps(application_id, stage, version_id, reviewer_id, status) VALUES(1,'first',1,2,'passed')");
   db.run("INSERT INTO review_steps(application_id, stage, version_id, reviewer_id, status) VALUES(1,'office',1,NULL,'passed')");
+  db.run("UPDATE users SET role_type = 'teacher' WHERE id IN (2,3)");
   return db;
 }
 

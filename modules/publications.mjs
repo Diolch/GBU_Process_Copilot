@@ -12,7 +12,7 @@
 
 import { ensure, nowIso } from '../core/db.mjs';
 import { notifyUser, notifyUsers, enrolledStudentIds } from '../core/notify.mjs';
-import { hasRole } from './applications.mjs';
+import { hasRole, validateGuideTeacher } from './applications.mjs';
 import { toUtcIso, parseSchoolTime, formatSchoolTime, DEFAULT_TZ_OFFSET } from './school-time.mjs';
 
 /** 学生可见的白名单字段。用白名单而不是黑名单：新增内部字段不会被顺手泄露。 */
@@ -303,11 +303,7 @@ export function publishActivity(db, actor, input) {
 
     const placeKey = normalizePlace(payload.place);
     const placeNote = typeof payload.place_note === 'string' ? payload.place_note.trim() || null : null;
-    const guideId = Number.isInteger(payload.guide_teacher_id) ? payload.guide_teacher_id : null;
-    if (guideId !== null) {
-      ensure(db.one("SELECT 1 FROM users WHERE id = ? AND status = 'active'", guideId),
-        '所选指导老师不存在或已停用', 400, 'GUIDE_NOT_FOUND');
-    }
+    const guideId = validateGuideTeacher(db, payload);
 
     const links = readGroupLinks(input);
     const at = nowIso();

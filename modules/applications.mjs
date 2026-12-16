@@ -15,6 +15,40 @@ export function hasRole(db, userId, role) {
   return !!db.one('SELECT 1 FROM user_roles WHERE user_id = ? AND role = ?', userId, role);
 }
 
+/**
+ * 授予负责人身份：申请审核通过后，申请人成为活动负责人（owner）。
+ * 博士 2026-12-16：「学生账号在活动申请审核通过后才有 owner 权限」。
+ * 用 NOT EXISTS 保证重复授予不会写出两行角色。
+ */
+export function grantOwner(db, userId) {
+  db.run(
+    `INSERT INTO user_roles(user_id, role, granted_at)
+     SELECT ?, 'owner', ?
+      WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = 'owner')`,
+    userId, nowIso(), userId
+  );
+}
+
+/** 教师资格不由 office/reviewer 角色替代。 */
+export function isTeacher(db, userId) {
+  return !!db.one("SELECT 1 FROM users u WHERE u.id = ? AND (u.role_type = 'teacher' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = 'teacher'))", userId);
+}
+
+export function validateGuideTeacher(db, payload) {
+  const id = payload?.guide_teacher_id;
+  ensure(Number.isInteger(id) && id > 0, '必须选择指导老师', 400, 'GUIDE_REQUIRED');
+  ensure(db.one("SELECT 1 FROM users WHERE id = ? AND status = 'active'", id), '所选指导老师不存在或已停用', 400, 'GUIDE_NOT_FOUND');
+  ensure(isTeacher(db, id), '所选用户不是教师账号', 400, 'GUIDE_NOT_TEACHER');
+  return id;
+}
+
+function validateReviewer(db, id) {
+  const user = db.one('SELECT status FROM users WHERE id = ?', id);
+  ensure(user, '所选审核人不存在', 400, 'REVIEWER_NOT_FOUND');
+  ensure(user.status === 'active', '所选审核人当前不可用');
+  ensure(isTeacher(db, id), '所选用户不具备一级审核权限（必须为教师账号）', 400, 'REVIEWER_NOT_AUTHORIZED');
+}
+
 export function submissionStage(db, actor) {
   if (hasRole(db, actor.id, 'office') || hasRole(db, actor.id, 'admin')) return 'approved';
   if (hasRole(db, actor.id, 'teacher') || hasRole(db, actor.id, 'reviewer')) return 'office';
@@ -50,6 +84,7 @@ export function submitApplication(db, actor, input) {
   const { title, categoryCode = null, payload, reviewerId, requestKey } = input;
   ensure(typeof title === 'string' && title.trim(), '活动主题不能为空');
   ensure(payload && typeof payload === 'object', '缺少方案内容');
+  validateGuideTeacher(db, payload);
   const stage = submissionStage(db, actor);
   ensure(reviewerId !== actor.id, '不能选择自己作为审核人', 400, 'SELF_REVIEW');
   if (stage === 'first') {
@@ -64,10 +99,7 @@ export function submitApplication(db, actor, input) {
 
   return db.tx(() => {
     if (stage === 'first') {
-      const reviewer = db.one('SELECT id, name, status FROM users WHERE id = ?', reviewerId);
-      ensure(reviewer, '所选审核人不存在', 400, 'REVIEWER_NOT_FOUND');
-      ensure(reviewer.status === 'active', '所选审核人当前不可用');
-      ensure(hasRole(db, reviewerId, 'reviewer'), '所选用户不具备一级审核权限', 400, 'REVIEWER_NOT_AUTHORIZED');
+      validateReviewer(db, reviewerId);
     }
 
     const at = nowIso();
@@ -91,7 +123,10 @@ export function submitApplication(db, actor, input) {
       applicationId, stage, versionId, stage === 'first' ? reviewerId : null
     );
 
-    if (stage === 'approved') db.audit({ actorId: actor.id, action: 'application.review_exempt', targetType: 'application', targetId: applicationId, detail: { versionId, basis: 'office_or_admin' } });
+    if (stage === 'approved') {
+      grantOwner(db, actor.id);
+      db.audit({ actorId: actor.id, action: 'application.review_exempt', targetType: 'application', targetId: applicationId, detail: { versionId, basis: 'office_or_admin' } });
+    }
     db.audit({ actorId: actor.id, action: 'application.submit', targetType: 'application', targetId: applicationId, detail: { reviewerId } });
 
     const result = { applicationId, version: 1, stage };
@@ -168,6 +203,10 @@ export function review(db, actor, input) {
 
     db.run('UPDATE applications SET current_stage = ?, version = version + 1, updated_at = ? WHERE id = ?',
       nextStage, nowIso(), applicationId);
+    if (action === 'pass' && nextStage === 'approved') {
+      // 审核通过 → 申请人成为活动负责人
+      grantOwner(db, app.owner_id);
+    }
     db.audit({ actorId: actor.id, action: `review.${action}`, targetType: 'application', targetId: applicationId, detail: { stage, reason: reason ?? null } });
 
     return { applicationId, stage: nextStage, version: app.version + 1 };
@@ -178,6 +217,7 @@ export function review(db, actor, input) {
 export function resubmit(db, actor, input) {
   const { applicationId, payload, expectedVersion } = input;
   ensure(payload && typeof payload === 'object', '缺少方案内容');
+  validateGuideTeacher(db, payload);
 
   return db.tx(() => {
     const app = loadApplication(db, applicationId);
@@ -206,6 +246,7 @@ export function resubmit(db, actor, input) {
       );
       reviewerId = prev?.reviewer_id ?? null;
       ensure(reviewerId, '缺少一级审核人，无法重新提交', 409, 'NO_REVIEWER');
+      validateReviewer(db, reviewerId);
     }
 
     db.run(
@@ -374,6 +415,7 @@ export function startRevision(db, actor, input) {
 export function submitRevision(db, actor, input) {
   const { applicationId, payload, expectedVersion } = input ?? {};
   ensure(payload && typeof payload === 'object', '缺少方案内容');
+  validateGuideTeacher(db, payload);
 
   return db.tx(() => {
     const app = loadApplication(db, applicationId);
@@ -387,6 +429,7 @@ export function submitRevision(db, actor, input) {
     );
     const stage = submissionStage(db, actor);
     ensure(stage !== 'first' || prev?.reviewer_id, '缺少一级审核人，无法提交修改稿', 409, 'NO_REVIEWER');
+    if (stage === 'first') validateReviewer(db, prev.reviewer_id);
 
     const at = nowIso();
     const nextVersion = latestVersionNo(db, applicationId) + 1;

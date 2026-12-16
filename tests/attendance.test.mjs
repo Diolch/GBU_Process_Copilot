@@ -23,6 +23,7 @@ function setup() {
   ensureRules(db, AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(1,'20240001','管理员','党政办','x',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'admin',?)", AT);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'office',?)", AT);
   for (let i = 2; i <= 4; i += 1) {
     db.run('INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(?,?,?,?,?,?)',
       i, `2024000${i}`, `同学${i}`, '数学 1 班', 'x', AT);

@@ -14,7 +14,7 @@ import {
 } from './applications.mjs';
 import { publishActivity, approvedVersion } from './publications.mjs';
 import { summary as hoursSummary, ledgerOf } from './hours.mjs';
-import { hasRole } from './applications.mjs';
+import { hasRole, isTeacher } from './applications.mjs';
 import {
   applyWorker, applyParticipant, postStats, activityStats, listMine as listMyEnrollments,
   enrollmentDeadline, listEnrollments, setEligibility, generatePreview, confirmPreview,
@@ -224,16 +224,38 @@ export function myHours(db, user) {
 }
 
 /** 可被选为一级审核人的人。返回工作联系方式，供申请人事前沟通。 */
+export function setOfficePermission(db, actor, { userId, enabled } = {}) {
+  ensure(actor && db.one("SELECT 1 FROM users WHERE id = ? AND status = 'active'", actor.id)
+    && hasRole(db, actor.id, 'admin'), '只有管理员可以调整学工权限', 403, 'NOT_ADMIN');
+  ensure(Number.isInteger(userId) && userId > 0, '无效的账号编号', 400, 'INVALID_USER_ID');
+  ensure(typeof enabled === 'boolean', 'enabled 必须为布尔值', 400, 'BAD_TYPE');
+  return db.tx(() => {
+    ensure(db.one('SELECT 1 FROM users WHERE id = ?', userId), '账号不存在', 404, 'USER_NOT_FOUND');
+    ensure(isTeacher(db, userId), '只能调整教师账号的学工权限', 400, 'NOT_TEACHER');
+    const before = hasRole(db, userId, 'office');
+    const hadReviewer = hasRole(db, userId, 'reviewer');
+    const at = nowIso();
+    if (!hadReviewer) db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(?, 'reviewer', ?)", userId, at);
+    if (enabled && !before) db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(?, 'office', ?)", userId, at);
+    if (!enabled && before) db.run("DELETE FROM user_roles WHERE user_id = ? AND role = 'office'", userId);
+    const changed = before !== enabled || !hadReviewer;
+    if (changed) db.audit({ actorId: actor.id, action: 'user.office_permission', targetType: 'user', targetId: userId,
+      detail: { before: { office: before, reviewer: hadReviewer }, after: { office: enabled, reviewer: true } } });
+    return { userId, office: enabled, reviewer: true, changed };
+  });
+}
+
 export function listReviewers(db) {
   return db.all(
-    `SELECT u.id, u.name, u.work_email, u.work_wechat, u.contact_note, u.contact_public
+    `SELECT DISTINCT u.id, u.name, u.student_no AS studentNo, u.work_email, u.work_wechat, u.contact_note, u.contact_public
        FROM users u
-       JOIN user_roles r ON r.user_id = u.id
-      WHERE r.role = 'reviewer' AND u.status = 'active'
+       LEFT JOIN user_roles r ON r.user_id = u.id
+      WHERE (u.role_type = 'teacher' OR r.role = 'teacher') AND u.status = 'active'
       ORDER BY u.name`
   ).map((u) => ({
     id: u.id,
     name: u.name,
+    studentNo: u.studentNo,
     title: '一级审核人',
     ...contactOf(u)
   }));
@@ -259,18 +281,19 @@ function contactOf(u) {
  */
 export function listTeachers(db) {
   return db.all(
-    `SELECT DISTINCT u.id, u.name, u.work_email, u.work_wechat, u.contact_note, u.contact_public
+    `SELECT DISTINCT u.id, u.name, u.student_no AS studentNo, u.work_email, u.work_wechat, u.contact_note, u.contact_public
        FROM users u
-       JOIN user_roles r ON r.user_id = u.id
-      WHERE r.role IN ('teacher','office','reviewer','admin') AND u.status = 'active'
+       LEFT JOIN user_roles r ON r.user_id = u.id
+      WHERE (u.role_type = 'teacher' OR r.role = 'teacher') AND u.status = 'active'
       ORDER BY u.name`
-  ).map((u) => ({ id: u.id, name: u.name, ...contactOf(u) }));
+  ).map((u) => ({ id: u.id, name: u.name, studentNo: u.studentNo, ...contactOf(u) }));
 }
 
 /**
  * 提交活动申请。
- * 学生提交即成为活动负责人——博士 2026-12-14：「学生只要申请了活动就会变成负责人」。
- * 这里授予 owner 角色，而不是靠「有没有申请」隐式判断，因为权限判断要有个明确落点。
+ * 负责人身份在「审核通过」时授予，而不是提交时——博士 2026-12-16：
+ * 「学生账号在活动申请审核通过后才有 owner 权限」。
+ * 授予动作在 applications.review 进入 approved 时执行（含 office/admin 免审直达 approved）。
  */
 export function submitPlan(db, user, body) {
   const unitHours = db.rule('labor_time.unit_hours') ?? 0.5;
@@ -292,19 +315,11 @@ export function submitPlan(db, user, body) {
 
   const result = submitApplication(db, user, {
     title: payload.title,
-    categoryCode: body?.categoryCode ?? null,
+    categoryCode: body?.categoryCode ?? payload.category ?? null,
     payload,
     reviewerId,
     requestKey: body?.requestKey ?? null
   });
-
-  // 申请即成为负责人。用 NOT EXISTS 保证重复提交不会写出两行角色。
-  db.run(
-    `INSERT INTO user_roles(user_id, role, granted_at)
-     SELECT ?, 'owner', ?
-      WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ? AND role = 'owner')`,
-    user.id, nowIso(), user.id
-  );
 
   // 草稿留着只会让人下次进来看到已提交的旧内容，提交成功即清
   dropDraftAfterSubmit(db, user);
@@ -576,7 +591,7 @@ export function adminListUsers(db, user, { scope = 'all' } = {}) {
   ensure(hasRole(db, user.id, 'admin'), '只有管理员可以查看账号清单', 403, 'NOT_ADMIN');
 
   const rows = db.all(
-    `SELECT u.id, u.student_no AS studentNo, u.name, u.class_name AS className, u.status
+    `SELECT u.id, u.student_no AS studentNo, u.name, u.class_name AS className, u.status, u.role_type AS roleType
        FROM users u
       ORDER BY u.student_no`
   );
@@ -593,7 +608,8 @@ export function adminListUsers(db, user, { scope = 'all' } = {}) {
   const items = rows.map((u) => {
     const roles = rolesBy.get(u.id) ?? [];
     if (scope === 'students' && !roles.includes('student')) return null;
-    if (scope === 'reviewers' && !roles.some((r) => r === 'reviewer' || r === 'office')) return null;
+    const teacher = u.roleType === 'teacher' || roles.includes('teacher');
+    if (scope === 'reviewers' && !teacher && !roles.some((r) => r === 'reviewer' || r === 'office')) return null;
     return {
       id: u.id,
       name: u.name,
@@ -601,6 +617,9 @@ export function adminListUsers(db, user, { scope = 'all' } = {}) {
       className: u.className ?? null,
       status: u.status,
       roles,
+      roleType: u.roleType,
+      isTeacher: teacher,
+      office: roles.includes('office'),
       roleText: roles.map((r) => ROLE_TEXT[r] ?? r).join('、')
     };
   }).filter(Boolean);

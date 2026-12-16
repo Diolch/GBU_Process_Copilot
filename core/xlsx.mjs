@@ -228,3 +228,85 @@ export function readZip(buf) {
   }
   return out;
 }
+
+// ── xlsx 读取（名册/劳动时导入用） ───────────────────────────────────────
+// 只读「第一张表」的纯文本单元格，够导入名册用。不还原公式、样式、日期类型。
+
+/** 极简 XML 文本节点提取：把 <t>…</t> 与 <v>…</v> 里的内容按出现顺序抽出来。 */
+function xmlTexts(xml, tag) {
+  const out = [];
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'g');
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    out.push(m[1]
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&apos;/g, "'"));
+  }
+  return out;
+}
+
+/** 解析 sharedStrings.xml → 字符串数组。 */
+function parseSharedStrings(xml) {
+  if (!xml) return [];
+  return xmlTexts(xml, 't');
+}
+
+/**
+ * 解析一个 sheet 的 XML，返回二维数组（行 → 单元格字符串）。
+ * 只认两种单元格：t="inlineStr"（直接内联文本）与共享字符串引用（t="s"）。
+ * 数字/日期单元格按 <v> 原文返回（名册里学号可能被 Excel 存成数字）。
+ */
+function parseSheetXml(xml, shared) {
+  if (!xml) return [];
+  const rows = [];
+  const rowRe = /<row[^>]*>([\s\S]*?)<\/row>/g;
+  let rowMatch;
+  while ((rowMatch = rowRe.exec(xml)) !== null) {
+    const cells = [];
+    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/g;
+    let cellMatch;
+    const rowBody = rowMatch[1];
+    while ((cellMatch = cellRe.exec(rowBody)) !== null) {
+      const attrs = cellMatch[1] || cellMatch[3] || '';
+      const inner = cellMatch[2] || '';
+      const tMatch = /t="([^"]*)"/.exec(attrs);
+      const type = tMatch ? tMatch[1] : null;
+      let val = '';
+      if (type === 'inlineStr') {
+        const tm = /<t[^>]*>([\s\S]*?)<\/t>/.exec(inner);
+        val = tm ? tm[1] : '';
+      } else if (type === 's') {
+        const vm = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        const idx = vm ? Number(vm[1]) : -1;
+        val = idx >= 0 && idx < shared.length ? shared[idx] : '';
+      } else {
+        const vm = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        val = vm ? vm[1] : '';
+      }
+      val = val
+        .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+      cells.push(val);
+    }
+    rows.push(cells);
+  }
+  return rows;
+}
+
+/**
+ * 读一个 xlsx 文件为「第一张表」的二维字符串数组。
+ * 找不到第一张表返回 []。抛错表示文件根本不像 xlsx（交给调用方当 CSV 兜底）。
+ */
+export function readXlsxFirstSheet(buf) {
+  const zip = readZip(Buffer.isBuffer(buf) ? buf : Buffer.from(buf));
+  const sharedXml = zip.get('xl/sharedStrings.xml')?.data.toString('utf8') ?? '';
+  const shared = parseSharedStrings(sharedXml);
+  // 按工作表编号找第一张：优先 sheet1.xml，兼容少数只写单一 sheet 的生成器
+  let sheetXml = zip.get('xl/worksheets/sheet1.xml')?.data.toString('utf8');
+  if (!sheetXml) {
+    const any = [...zip.keys()].find((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k));
+    if (any) sheetXml = zip.get(any)?.data.toString('utf8');
+  }
+  if (!sheetXml) return [];
+  return parseSheetXml(sheetXml, shared).filter((row) => row.some((c) => c !== ''));
+}

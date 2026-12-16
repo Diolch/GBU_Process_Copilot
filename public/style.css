@@ -111,6 +111,13 @@ input:focus, select:focus, textarea:focus {
 }
 .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
 
+/* datetime-local 空态：浏览器在中文界面下会显示「yyyy/mm/日 --:--」这种混搭占位。
+   用 lang="zh-CN" + 统一的最小高度与字距，让空态至少对齐、不再错位；格式提示由 title 兜底。 */
+input[type="datetime-local"] {
+  min-height: 40px;
+  letter-spacing: 0;
+}
+
 button {
   font: inherit;
   padding: 9px 16px;
