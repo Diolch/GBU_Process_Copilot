@@ -14,6 +14,8 @@ function setup() {
   ensureRules(db, AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(1,'20240001','管理员','党政办','x',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'admin',?)", AT);
+  db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(4,'20240004','学工老师','学工办','x',?)", AT);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(4,'office',?)", AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, grade, gender, password_hash, created_at) VALUES(2,'20240002','张三','数学 1 班','2024级','男','x',?)", AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, grade, gender, password_hash, created_at) VALUES(3,'20240003','李四, 小名','物理 1 班','2023级','女','x',?)", AT);
   db.run("INSERT INTO applications(id, owner_id, title, current_stage, version, created_at, updated_at) VALUES(100,1,'绿化','published',1,?,?)", AT, AT);
@@ -38,7 +40,7 @@ function setup() {
   rec(2, 120, '2026-2027');
   rec(2, 90, '2026-2027');
   rec(3, 60, '2025-2026');
-  return { db, admin: { id: 1 } };
+  return { db, admin: { id: 1 }, office: { id: 4 } };
 }
 
 test('汇总：一个人一行，合计与条数对得上', () => {
@@ -99,7 +101,8 @@ test('名字里有逗号也不会串列（按 CSV 规则加引号）', () => {
   assert.ok(csv.includes('"李四, 小名"'), csv.split('\r\n')[1]);
 });
 
-test('非管理员不能导出', () => {
-  const { db } = setup();
-  assert.throws(() => buildSummary(db, { id: 2 }, {}), /管理员/);
+test('学工可以导出，普通教师/学生不可导出', () => {
+  const { db, office } = setup();
+  assert.equal(buildSummary(db, office, {}).rows.length, 2);
+  assert.throws(() => buildSummary(db, { id: 2 }, {}), /管理员或学工/);
 });

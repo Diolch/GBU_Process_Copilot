@@ -44,11 +44,12 @@ function query(db, f) {
   const sql = `
     SELECT l.id, l.minutes, l.year, l.source, l.recorded_at,
            u.name, u.student_no, u.class_name, u.grade, u.gender,
-           p.occurred_on, p.activity_id, a.title
+           p.occurred_on, p.activity_id, a.title, po.name AS post_name
       FROM ledger l
       JOIN users u ON u.id = l.student_id
       LEFT JOIN participations p ON p.id = l.participation_id
       LEFT JOIN activities a ON a.id = p.activity_id
+      LEFT JOIN posts po ON po.id = p.post_id
      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
      ORDER BY u.class_name, u.student_no, p.occurred_on, l.id`;
   return db.all(sql, ...params);
@@ -69,6 +70,7 @@ const DETAIL_COLUMNS = [
   { key: 'year', label: '学年', get: (r) => r.year },
   { key: 'occurredOn', label: '劳动日期', get: (r) => r.occurred_on ?? '' },
   { key: 'title', label: '活动/事由', get: (r) => r.title ?? '—' },
+  { key: 'post', label: '岗位', get: (r) => r.post_name ?? '' },
   { key: 'source', label: '来源', get: (r) => SOURCE_TEXT[r.source] ?? r.source },
   { key: 'hours', label: '劳动时（小时）', get: (r) => hours(r.minutes) },
   { key: 'recordedAt', label: '记录时间', get: (r) => String(r.recorded_at).slice(0, 16).replace('T', ' ') }
@@ -84,6 +86,11 @@ const SUMMARY_COLUMNS = [
   { key: 'count', label: '记录条数', get: (x) => x.count },
   { key: 'hours', label: '合计劳动时（小时）', get: (x) => hours(x.minutes) }
 ];
+
+/** 导出劳动时名单：管理员与学工均可导出，普通教师和学生不可导出。 */
+function canExport(db, actor) {
+  return hasRole(db, actor.id, 'admin') || hasRole(db, actor.id, 'office');
+}
 
 /** 按勾选的列（keys 数组）过滤列定义；空/未给 = 全部列。 */
 function pickColumns(cols, keys) {
@@ -103,7 +110,7 @@ export function summaryColumns() {
 
 /** 明细：一条正式记录一行。 */
 export function buildDetail(db, actor, filters, columns = null) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以导出', 403, 'NOT_ADMIN');
+  ensure(canExport(db, actor), '只有管理员或学工可以导出', 403, 'NOT_AUTHORIZED');
   const f = normalize(filters);
   const rows = query(db, f);
   const cols = pickColumns(DETAIL_COLUMNS, columns);
@@ -116,7 +123,7 @@ export function buildDetail(db, actor, filters, columns = null) {
 
 /** 汇总：一个人一行，按当前范围合计。 */
 export function buildSummary(db, actor, filters, columns = null) {
-  ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以导出', 403, 'NOT_ADMIN');
+  ensure(canExport(db, actor), '只有管理员或学工可以导出', 403, 'NOT_AUTHORIZED');
   const f = normalize(filters);
   const rows = query(db, f);
   const byStudent = new Map();

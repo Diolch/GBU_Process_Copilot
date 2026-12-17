@@ -111,9 +111,11 @@ function navItems(u) {
   const items = [];
   if (isAdmin(u)) {
     items.push(['#/admin', '管理台', 'admin']);
+    items.push(['#/export', '劳动时导出', 'export']);
     items.push(['#/activities', '活动浏览', 'activities']);
   } else if (canReviewUser(u)) {
     items.push(['#/reviews', '待我审核', 'reviews']);
+    items.push(['#/export', '劳动时导出', 'export']);
     items.push(['#/activities', '活动浏览', 'activities']);
   } else {
     items.push(['#/activities', '活动', 'activities']);
@@ -141,6 +143,7 @@ function homeHash(u) {
 function routeAllowed(parts, u) {
   const top = parts[0] ?? '';
   if (top === 'admin') return isAdmin(u);
+  if (top === 'export') return isAdmin(u) || u.roles.includes('office');
   if (top === 'reviews') return canReviewUser(u);
   // 异常申报详情：学工也要能看（在「待我审核」里点进去处理），管理员当然能看。
   if (top === 'report') return canReviewUser(u) || isAdmin(u);
@@ -329,6 +332,7 @@ function contactBlock(person, { label = '联系' } = {}) {
   const bits = [];
   if (person.email) bits.push(`邮箱 ${esc(person.email)}`);
   if (person.wechat) bits.push(`企业微信 ${esc(person.wechat)}`);
+  if (person.office) bits.push(`办公室 ${esc(person.office)}`);
   if (bits.length === 0) return `<div class="tiny muted">${label}方式：尚未填写</div>`;
   return `<div class="tiny">${label}方式：${bits.join(' · ')}${person.note ? `<div class="muted">${esc(person.note)}</div>` : ''}</div>`;
 }
@@ -384,6 +388,17 @@ function fileToBase64(file) {
     reader.onerror = () => reject(new Error('图片读取失败，换一张试试'));
     reader.readAsDataURL(file);
   });
+}
+
+async function readPlanFile(root) {
+  const file = root.querySelector('#plan-file')?.files?.[0];
+  if (!file) return null;
+  const name = file.name || '';
+  const lower = name.toLowerCase();
+  if (!/\.(docx|pdf)$/.test(lower)) throw new Error('方案附件仅支持 DOCX 或 PDF');
+  if (file.size > 5 * 1024 * 1024) throw new Error('方案附件不能超过 5MB');
+  const mime = lower.endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  return { name, mime, base64: await fileToBase64(file) };
 }
 
 /**
@@ -973,6 +988,9 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
       <textarea id="safety" rows="2" maxlength="600">${esc(p.safety ?? '')}</textarea>
 
       </details>
+      <div class="hint" style="margin-top:12px">活动申请方案（选填）：<a href="/api/application-plan-template" download>下载方案模板</a>，填写后上传给审核老师查看。</div>
+      <input id="plan-file" type="file" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="上传活动申请方案">
+
       <div class="row" style="margin-top:16px">
         <button type="submit" id="submit-plan">保存并提交</button>
         <button type="button" class="ghost" id="save-draft">存为草稿</button>
@@ -1182,7 +1200,7 @@ async function renderApplyForm(message = '', isError = false) {
     const btn = document.getElementById('submit-plan');
     btn.disabled = true;
     try {
-      await api('/api/applications', { method: 'POST', body: { payload: readPlanForm(form), reviewerId } });
+      await api('/api/applications', { method: 'POST', body: { payload: readPlanForm(form), reviewerId, planFile: await readPlanFile(form) } });
       location.hash = '#/my/applications';
       await renderMyApplications(isReviewExempt(state.user) ? '方案已提交，免审待发布。' : '申请已提交，等待审核。');
     } catch (err) {
@@ -1321,6 +1339,8 @@ async function renderApplicationDetail(id, message = '', isError = false) {
           <span class="muted">（此后不能再改时间地点，但报名仍开放）</span>
         </div>` : ''}
     </div>
+
+    ${item.planAttachment ? `<div class="card" style="margin-top:12px"><strong>活动申请方案附件</strong><div class="tiny muted">${esc(item.planAttachment.fileName)} · ${(Number(item.planAttachment.size) / 1024).toFixed(0)} KB</div><p style="margin:8px 0 0"><a href="/api/applications/${id}/plan-file" download>下载当前版本方案</a></p></div>` : ''}
 
     <h2>申请人与沟通</h2>
     <div class="card">
@@ -1499,7 +1519,7 @@ async function renderResubmitForm(id, message = '', isError = false) {
     try {
       await api(`/api/applications/${id}/resubmit`, {
         method: 'POST',
-        body: { payload: readPlanForm(e.target), expectedVersion: item.version }
+        body: { payload: readPlanForm(e.target), expectedVersion: item.version, planFile: await readPlanFile(e.target) }
       });
       await api(`/api/drafts/plan?applicationId=${id}`, { method: 'DELETE' }).catch(() => {});
       location.hash = '#/my/applications';
@@ -1625,7 +1645,7 @@ async function renderRevisionForm(id, message = '', isError = false) {
     try {
       await api(`/api/applications/${id}/revision/submit`, {
         method: 'POST',
-        body: { expectedVersion: item.version, payload: readPlanForm(e.target) }
+        body: { expectedVersion: item.version, payload: readPlanForm(e.target), planFile: await readPlanFile(e.target) }
       });
       location.hash = `#/my/applications/${id}`;
       await renderApplicationDetail(id, '修改稿已提交，按申报身份等待审核或免审确认。');
@@ -2986,9 +3006,9 @@ async function renderMyReports(message = '', isError = false) {
 // ── 账号 ────────────────────────────────────────────────────────────────
 async function renderAccount(message = '', isError = false) {
   const u = state.user;
-  const staff = canReviewUser(u) || isAdmin(u);
+  const staff = isTeachingStaff(u) || isAdmin(u);
 
-  let contact = { email: null, wechat: null, note: null, public: true };
+  let contact = { email: null, wechat: null, office: null, note: null, public: true };
   if (staff) {
     try { ({ contact } = await api('/api/me/contact')); } catch { /* 读不到就留空 */ }
   }
@@ -3008,6 +3028,8 @@ async function renderAccount(message = '', isError = false) {
         <input id="ce" type="email" maxlength="120" value="${esc(contact.email ?? '')}" placeholder="name@gbu.edu.cn">
         <label for="cw">企业微信（选填）</label>
         <input id="cw" maxlength="60" value="${esc(contact.wechat ?? '')}">
+        <label for="co">办公室（选填）</label>
+        <input id="co" maxlength="120" value="${esc(contact.office ?? '')}" placeholder="例如：A 栋 203"> 
         <label for="cn">沟通时间（选填）</label>
         <input id="cn" maxlength="120" value="${esc(contact.note ?? '')}" placeholder="例如：工作日 14:00–17:00 回复">
         <div class="hint">学生在申请页与申请详情看到他所属审核人的这些信息。不用私人手机号。</div>
@@ -3041,6 +3063,7 @@ async function renderAccount(message = '', isError = false) {
           body: {
             email: document.getElementById('ce').value.trim(),
             wechat: document.getElementById('cw').value.trim(),
+            office: document.getElementById('co').value.trim(),
             note: document.getElementById('cn').value.trim(),
             public: document.getElementById('cpub').checked
           }
@@ -3070,7 +3093,47 @@ async function renderAccount(message = '', isError = false) {
   });
 }
 
-// ── 路由 ────────────────────────────────────────────────────────────────
+// ── 劳动时记录导出（独立于劳动时审核） ────────────────────────────────
+async function renderExport(message = '', isError = false) {
+  const [{ detail, summary }, { items: grades }] = await Promise.all([
+    api('/api/admin/export/columns'), api('/api/admin/grades')
+  ]);
+  const cols = (kind) => (kind === 'detail' ? detail : summary);
+  const checks = (kind) => cols(kind).map((c, i) => `<label class="check"><input type="checkbox" name="export-column" value="${esc(c.key)}" ${i < (kind === 'detail' ? 9 : 8) ? 'checked' : ''} style="width:auto"> ${esc(c.label)}</label>`).join('');
+  app.innerHTML = layout(`
+    ${notice(message, isError ? 'error' : '')}
+    <h1>劳动时记录导出</h1>
+    <p class="muted">本页面只导出已经正式记录的劳动时，与“活动结束后劳动时审核”分开。可按条件筛选并自行选择导出信息。</p>
+    <form id="export-form" class="card">
+      <div class="row"><label>导出类型<select id="export-kind"><option value="summary">汇总（每人一行）</option><option value="detail">明细（每条记录一行）</option></select></label>
+      <label>文件格式<select id="export-format"><option value="csv">CSV</option><option value="xlsx">XLSX（汇总+明细）</option></select></label></div>
+      <div class="row"><label>学年（选填）<input id="export-year" placeholder="例如 2026-2027"></label>
+      <label>年级（选填）<select id="export-grade"><option value="">不限</option>${grades.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}</select></label>
+      <label>班级（选填）<input id="export-class" placeholder="不限"></label></div>
+      <label>来源（选填）<select id="export-source"><option value="">不限</option><option value="activity">活动</option><option value="cafe">咖啡厅</option><option value="venue">场馆</option><option value="school_batch">学校统一发放</option></select></label>
+      <h2>导出信息</h2><div id="export-columns">${checks('summary')}
+</div>
+      <div class="row" style="margin-top:16px"><button type="submit">生成下载链接</button><a id="export-download" class="button ghost" hidden download>下载</a></div>
+      <div id="export-hint" class="tiny muted"></div>
+    </form>`, 'export');
+  bindLogout();
+  const kind = document.getElementById('export-kind');
+  kind.addEventListener('change', () => { document.getElementById('export-columns').innerHTML = checks(kind.value); });
+  document.getElementById('export-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const params = new URLSearchParams({
+      kind: kind.value, format: document.getElementById('export-format').value,
+      year: document.getElementById('export-year').value.trim(), grade: document.getElementById('export-grade').value,
+      className: document.getElementById('export-class').value.trim(), source: document.getElementById('export-source').value
+    });
+    const selected = [...document.querySelectorAll('[name="export-column"]:checked')].map(x => x.value);
+    if (selected.length) params.set('columns', selected.join(','));
+    const link = document.getElementById('export-download');
+    link.href = `/api/admin/export?${params}`; link.hidden = false; link.textContent = '下载导出文件';
+    document.getElementById('export-hint').textContent = '筛选和列选择已应用；点击右侧链接下载。';
+  });
+}
+
 async function render() {
   if (state.loading) return;
   // 站内跳转前把未保存的表单写回，避免「点一下别的页面就没了」
@@ -3097,7 +3160,8 @@ async function render() {
   }
 
   try {
-    if (parts[0] === 'admin' && parts[1] === 'reports' && parts[2]) await renderAdminReport(Number(parts[2]));
+    if (parts[0] === 'export') await renderExport();
+    else if (parts[0] === 'admin' && parts[1] === 'reports' && parts[2]) await renderAdminReport(Number(parts[2]));
     else if (parts[0] === 'report' && parts[1]) await renderAdminReport(Number(parts[1]));
     else if (parts[0] === 'admin' && parts[1] === 'users') await renderAdminUsers(parts[2] ?? 'all');
     else if (parts[0] === 'admin') await renderAdmin();

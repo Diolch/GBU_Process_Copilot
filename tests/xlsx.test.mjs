@@ -110,6 +110,8 @@ function setup() {
   ensureRules(db, AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(1,'20240001','管理员','党政办','x',?)", AT);
   db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(1,'admin',?)", AT);
+  db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(4,'20240004','学工老师','学工办','x',?)", AT);
+  db.run("INSERT INTO user_roles(user_id, role, granted_at) VALUES(4,'office',?)", AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(2,'20240002','张三','数学 1 班','x',?)", AT);
   db.run("INSERT INTO users(id, student_no, name, class_name, password_hash, created_at) VALUES(3,'20240003','李四','物理 1 班','x',?)", AT);
   db.run("INSERT INTO applications(id, owner_id, title, current_stage, version, created_at, updated_at) VALUES(100,1,'绿化','published',1,?,?)", AT, AT);
@@ -133,7 +135,7 @@ function setup() {
   rec(2, 120, '2026-2027');
   rec(2, 90, '2026-2027');
   rec(3, 60, '2025-2026');
-  return { db, admin: { id: 1 } };
+  return { db, admin: { id: 1 }, office: { id: 4 } };
 }
 
 test('工作簿有两张表：汇总一人一行，明细一条记录一行', () => {
@@ -157,7 +159,8 @@ test('xlsx 同样受范围过滤：只导该学年', () => {
   assert.equal(wb.detailCount, 1);
 });
 
-test('非管理员不能导出 xlsx', () => {
-  const { db } = setup();
-  assert.throws(() => buildWorkbook(db, { id: 2 }, {}), /管理员/);
+test('学工可以导出 xlsx，普通教师不可导出', () => {
+  const { db, office } = setup();
+  assert.equal(buildWorkbook(db, office, {}).summaryCount, 2);
+  assert.throws(() => buildWorkbook(db, { id: 2 }, {}), /管理员或学工/);
 });

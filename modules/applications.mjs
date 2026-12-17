@@ -129,7 +129,7 @@ export function submitApplication(db, actor, input) {
     }
     db.audit({ actorId: actor.id, action: 'application.submit', targetType: 'application', targetId: applicationId, detail: { reviewerId } });
 
-    const result = { applicationId, version: 1, stage };
+    const result = { applicationId, version: 1, versionId, stage };
     if (requestKey) {
       db.run('INSERT INTO request_keys(key, user_id, endpoint, response, created_at) VALUES(?,?,?,?,?)',
         requestKey, actor.id, 'submitApplication', JSON.stringify(result), at);
@@ -259,7 +259,7 @@ export function resubmit(db, actor, input) {
       stage, at, applicationId);
     db.audit({ actorId: actor.id, action: 'application.resubmit', targetType: 'application', targetId: applicationId, detail: { version: nextVersion, stage } });
 
-    return { applicationId, version: nextVersion, stage };
+    return { applicationId, version: nextVersion, versionId, stage };
   });
 }
 
@@ -451,7 +451,7 @@ export function submitRevision(db, actor, input) {
       actorId: actor.id, action: 'application.submit_revision', targetType: 'application', targetId: applicationId,
       detail: { version: nextVersion }
     });
-    return { applicationId, version: nextVersion, stage };
+    return { applicationId, version: nextVersion, versionId: Number(ver.lastInsertRowid), stage };
   });
 }
 

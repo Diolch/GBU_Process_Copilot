@@ -29,6 +29,7 @@ import {
   formatSchoolTime, formatSchoolRange, parseSchoolTime, toSchoolInput, DEFAULT_TZ_OFFSET
 } from './school-time.mjs';
 import { splitProcess, processHints } from './text-steps.mjs';
+import { savePlanFile, validatePlanFile } from './application-files.mjs';
 
 function offsetOf(db) {
   const v = db.rule('school.timezone_offset');
@@ -270,6 +271,7 @@ function contactOf(u) {
   return {
     email: u.work_email ?? null,
     wechat: u.work_wechat ?? null,
+    office: u.work_office ?? null,
     note: u.contact_note ?? null,
     hidden: false
   };
@@ -313,12 +315,18 @@ export function submitPlan(db, user, body) {
     ensure(Number.isInteger(reviewerId) && reviewerId > 0, '请选择一级审核人');
   }
 
+  const planFile = body?.planFile ?? null;
+  validatePlanFile(planFile);
   const result = submitApplication(db, user, {
     title: payload.title,
     categoryCode: body?.categoryCode ?? payload.category ?? null,
     payload,
     reviewerId,
     requestKey: body?.requestKey ?? null
+  });
+
+  if (planFile) savePlanFile(db, body?.uploadRoot, {
+    applicationId: result.applicationId, versionId: result.versionId, userId: user.id, file: planFile
   });
 
   // 草稿留着只会让人下次进来看到已提交的旧内容，提交成功即清
@@ -386,6 +394,11 @@ export function applicationDetail(db, user, applicationId) {
   );
   const shown = verRow ?? latest;
   const payload = shown ? JSON.parse(shown.payload) : null;
+  const planAttachment = shown ? db.one(
+    `SELECT id, file_name, mime, size, created_at FROM attachments
+      WHERE target_type = 'application_version_plan' AND target_id = ? ORDER BY id DESC LIMIT 1`,
+    shown.id
+  ) : null;
 
   // 一级审核人联系方式：只给申请人，且只给「分配给他的那一位」
   const firstStep = db.one(
@@ -426,7 +439,12 @@ export function applicationDetail(db, user, applicationId) {
     stageLabel: STAGE_LABEL[app.current_stage] ?? app.current_stage,
     version: app.version,                    // 乐观锁用的行版本
     planVersion: shown?.version ?? null,     // 方案版本号
+    planVersionId: shown?.id ?? null,
     planSubmittedAt: shown?.submitted_at ?? null,
+    planAttachment: planAttachment ? {
+      id: planAttachment.id, fileName: planAttachment.file_name, mime: planAttachment.mime,
+      size: planAttachment.size, createdAt: planAttachment.created_at
+    } : null,
     updatedAt: app.updated_at,
     isOwner,
     canAct,
@@ -496,7 +514,12 @@ export function resubmitPlan(db, user, { applicationId, expectedVersion, body })
   const { errors, warnings, payload } = validatePlanForm(body?.payload ?? {}, { unitHours, requiredOverrides });
   if (errors.length > 0) throw new AppError('PLAN_INVALID', errors.join('；'), 400);
 
+  const planFile = body?.planFile ?? null;
+  validatePlanFile(planFile);
   const r = resubmitApplication(db, user, { applicationId, payload, expectedVersion });
+  if (planFile) savePlanFile(db, body?.uploadRoot, {
+    applicationId: r.applicationId, versionId: r.versionId, userId: user.id, file: planFile
+  });
   return { ...r, warnings };
 }
 
@@ -697,7 +720,12 @@ export function submitRevisionPlan(db, user, { applicationId, expectedVersion, b
   const { errors, warnings, payload: clean } = validatePlanForm(payload, { unitHours, requiredOverrides });
   if (errors.length > 0) throw new AppError('PLAN_INVALID', errors.join('；'), 400);
 
+  const planFile = body?.planFile ?? null;
+  validatePlanFile(planFile);
   const r = submitRevision(db, user, { applicationId, payload: clean, expectedVersion });
+  if (planFile) savePlanFile(db, body?.uploadRoot, {
+    applicationId: r.applicationId, versionId: r.versionId, userId: user.id, file: planFile
+  });
   return { ...r, warnings };
 }
 
@@ -708,23 +736,25 @@ export function submitRevisionPlan(db, user, { applicationId, expectedVersion, b
 export function updateMyContact(db, user, input) {
   const email = String(input?.email ?? '').trim();
   const wechat = String(input?.wechat ?? '').trim();
+  const office = String(input?.office ?? '').trim();
   const note = String(input?.note ?? '').trim();
 
   ensure(!email || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), '邮箱格式不正确', 400, 'BAD_EMAIL');
   ensure(email.length <= 120, '邮箱过长', 400, 'BAD_EMAIL');
   ensure(wechat.length <= 60, '企业微信号过长', 400, 'BAD_WECHAT');
+  ensure(office.length <= 120, '办公室过长', 400, 'BAD_OFFICE');
   ensure(note.length <= 120, '沟通时间说明过长（120 字以内）', 400, 'BAD_NOTE');
 
   db.run(
-    `UPDATE users SET work_email = ?, work_wechat = ?, contact_note = ?, contact_public = ?
+    `UPDATE users SET work_email = ?, work_wechat = ?, work_office = ?, contact_note = ?, contact_public = ?
       WHERE id = ?`,
-    email || null, wechat || null, note || null, input?.public === false ? 0 : 1, user.id
+    email || null, wechat || null, office || null, note || null, input?.public === false ? 0 : 1, user.id
   );
   db.audit({
     actorId: user.id, action: 'user.update_contact', targetType: 'user', targetId: user.id,
     detail: { public: input?.public !== false }
   });
-  const row = db.one('SELECT work_email, work_wechat, contact_note, contact_public FROM users WHERE id = ?', user.id);
+  const row = db.one('SELECT work_email, work_wechat, work_office, contact_note, contact_public FROM users WHERE id = ?', user.id);
   return { contact: { ...contactOf({ ...row, contact_public: row.contact_public }) }, saved: true };
 }
 

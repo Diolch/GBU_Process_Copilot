@@ -32,6 +32,7 @@ import {
   decideReport, decideReportsBatch, sweepAllEvidence
 } from './modules/reports.mjs';
 import { evidenceFile, MAX_BYTES as MAX_IMAGE_BYTES, MAX_IMAGES } from './modules/evidence.mjs';
+import { planFileForVersion } from './modules/application-files.mjs';
 import {
   generateDrafts, listRecords, approveRecords, listEndedActivities, importHoursBatch
 } from './modules/records.mjs';
@@ -50,6 +51,7 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, 'public');
+const TEMPLATE_FILE = path.join(here, '2026大湾区大学学生活动策划方案-模版.docx');
 
 const PORT = Number(process.env.PORT ?? 3200);
 const DATA_ENV = process.env.DATA_ENV === 'prod' ? 'prod' : 'demo';
@@ -159,12 +161,13 @@ router.put('/api/me/contact', async (ctx) => {
 
 router.get('/api/me/contact', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const u = db.one('SELECT work_email, work_wechat, contact_note, contact_public FROM users WHERE id = ?', ctx.user.id);
+  const u = db.one('SELECT work_email, work_wechat, work_office, contact_note, contact_public FROM users WHERE id = ?', ctx.user.id);
   return {
     ok: true,
     contact: {
       email: u.work_email ?? null,
       wechat: u.work_wechat ?? null,
+      office: u.work_office ?? null,
       note: u.contact_note ?? null,
       public: u.contact_public === 1
     }
@@ -284,7 +287,8 @@ router.del('/api/drafts/plan', async (ctx) => {
 
 router.post('/api/applications', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const body = await readJson(ctx.req);
+  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  body.uploadRoot = UPLOAD_ROOT;
   return { ok: true, ...submitPlan(db, ctx.user, body) };
 });
 
@@ -297,6 +301,39 @@ router.get('/api/my/applications', async (ctx) => {
 router.get('/api/applications/:id', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   return { ok: true, item: applicationDetail(db, ctx.user, Number(ctx.params.id)) };
+});
+
+router.get('/api/application-plan-template', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  let buf;
+  try { buf = fs.readFileSync(TEMPLATE_FILE); }
+  catch { throw new AppError('TEMPLATE_NOT_FOUND', '活动方案模板暂不可用', 404); }
+  ctx.res.writeHead(200, {
+    'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'Content-Length': buf.length,
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('2026大湾区大学学生活动策划方案-模版.docx')}`,
+    'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'
+  });
+  ctx.res.end(buf);
+  return undefined;
+});
+
+router.get('/api/applications/:id/plan-file', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const item = applicationDetail(db, ctx.user, Number(ctx.params.id));
+  if (!item.planAttachment) throw new AppError('PLAN_FILE_NOT_FOUND', '当前方案没有附件', 404);
+  const found = planFileForVersion(db, UPLOAD_ROOT, item.planVersionId);
+  if (!found || found.row.id !== item.planAttachment.id) throw new AppError('PLAN_FILE_NOT_FOUND', '方案附件不存在', 404);
+  let buf;
+  try { buf = fs.readFileSync(found.abs); } catch { throw new AppError('PLAN_FILE_GONE', '方案附件已不在服务器上', 404); }
+  ctx.res.writeHead(200, {
+    'Content-Type': found.row.mime || 'application/octet-stream',
+    'Content-Length': buf.length,
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(found.row.file_name)}`,
+    'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'
+  });
+  ctx.res.end(buf);
+  return undefined;
 });
 
 // 撤回：全部通过之前申请人可撤（博士 2026-12-14 指出此前没有入口）
@@ -327,7 +364,8 @@ router.post('/api/applications/:id/revision/start', async (ctx) => {
 
 router.post('/api/applications/:id/revision/submit', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const body = await readJson(ctx.req);
+  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  body.uploadRoot = UPLOAD_ROOT;
   return { ok: true, ...submitRevisionPlan(db, ctx.user, {
     applicationId: Number(ctx.params.id),
     expectedVersion: Number(body.expectedVersion),
@@ -356,7 +394,8 @@ router.post('/api/applications/:id/restore', async (ctx) => {
 // 补正重提：被打回后改完再交，回到被打回的那一关
 router.post('/api/applications/:id/resubmit', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const body = await readJson(ctx.req);
+  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  body.uploadRoot = UPLOAD_ROOT;
   return { ok: true, ...resubmitPlan(db, ctx.user, {
     applicationId: Number(ctx.params.id),
     expectedVersion: Number(body.expectedVersion),
@@ -762,7 +801,7 @@ router.post('/api/admin/hours/import', async (ctx) => {
   }) };
 });
 
-// 导出 CSV：范围由管理员手选，只含已正式记录的条目
+// 导出 CSV：范围由管理员或学工手选，只含已正式记录的条目
 router.get('/api/admin/export', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const kind = ctx.query.kind === 'detail' ? 'detail' : 'summary';
