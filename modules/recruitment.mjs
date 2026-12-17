@@ -70,8 +70,9 @@ export function postStats(db, activityId, postId, at = nowIso()) {
   const post = db.one('SELECT id, name, capacity, preset_minutes FROM posts WHERE id = ? AND activity_id = ?', postId, activityId);
   if (!post) return null;
   const admitted = db.one(
-    "SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'worker' AND status = 'admitted' AND admitted_post_id = ?",
-    activityId, postId
+    `SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'worker' AND status = 'admitted'
+      AND (admitted_post_id = ? OR second_admitted_post_id = ?)`,
+    activityId, postId, postId
   ).n;
   const reserved = db.one(
     `SELECT COUNT(*) AS n FROM invitations i JOIN enrollments e ON e.id = i.enrollment_id
@@ -97,8 +98,23 @@ export function activityStats(db, activityId, at = nowIso()) {
     "SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'participant' AND status = 'waitlisted'",
     activityId
   ).n;
-  const workerApplied = db.one(
-    "SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'worker' AND status IN ('pending','admitted','waitlisted')",
+  const workerAdmitted = db.one(
+    "SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'worker' AND status = 'admitted'",
+    activityId
+  ).n;
+  const workerSeats = db.one(
+    `SELECT COUNT(*) AS n FROM enrollments
+      WHERE activity_id = ? AND kind = 'worker' AND status = 'admitted'
+        AND (admitted_post_id IS NOT NULL OR second_admitted_post_id IS NOT NULL)`,
+    activityId
+  ).n + db.one(
+    `SELECT COUNT(*) AS n FROM enrollments
+      WHERE activity_id = ? AND kind = 'worker' AND status = 'admitted'
+        AND admitted_post_id IS NOT NULL AND second_admitted_post_id IS NOT NULL`,
+    activityId
+  ).n;
+  const workerApplied = workerSeats + db.one(
+    "SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'worker' AND status IN ('pending','waitlisted')",
     activityId
   ).n;
   return {
@@ -108,6 +124,7 @@ export function activityStats(db, activityId, at = nowIso()) {
     participantWaitlisted,
     participantRemaining: (act.participant_capacity ?? 0) - participantAdmitted,
     workerApplied,
+    workerSeats,
     posts,
     deadline: enrollmentDeadline(db, act)
   };
@@ -115,8 +132,60 @@ export function activityStats(db, activityId, at = nowIso()) {
 
 // ── 报名 ────────────────────────────────────────────────────────────────
 
-/** 工作人员报名：第一志愿必选，第二志愿必须不同岗位或留空。 */
+/** 工作人员即时抢票：每次点击立即占用一个岗位；同一活动最多两个岗位。 */
 export function applyWorker(db, actor, input) {
+  const activityId = input?.activityId;
+  const postId = input?.postId ?? input?.firstPostId;
+  return db.tx(() => {
+    const act = loadActivity(db, activityId);
+    assertOpenForEnroll(db, act);
+    const post = assertPostOfActivity(db, activityId, Number(postId), '岗位');
+    ensure(post, '请选择岗位');
+    const seat = admittedSeat(db, activityId, actor.id);
+    ensure(!seat || seat.kind === 'worker', '你已报名为参与者，不能同时报名工作人员', 409, 'SEAT_CONFLICT');
+
+    const at = nowIso();
+    const existing = db.one(
+      "SELECT * FROM enrollments WHERE activity_id = ? AND student_id = ? AND kind = 'worker'",
+      activityId, actor.id
+    );
+    if (existing?.status === 'admitted') {
+      ensure(existing.admitted_post_id !== Number(postId) && existing.second_admitted_post_id !== Number(postId),
+        '你已经报名这个岗位', 409, 'ALREADY_APPLIED');
+      ensure(!existing.second_admitted_post_id, '同一活动最多报名两个工作岗位', 409, 'WORKER_LIMIT');
+      const s = postStats(db, activityId, Number(postId), at);
+      ensure(s.remaining > 0, `岗位「${s.name}」名额已满`, 409, 'CAPACITY_EXCEEDED');
+      db.run(`UPDATE enrollments SET second_admitted_post_id = ?, version = version + 1 WHERE id = ?`, Number(postId), existing.id);
+      db.audit({ actorId: actor.id, action: 'enroll.worker_second', targetType: 'enrollment', targetId: existing.id,
+        detail: { activityId, postId: Number(postId) } });
+      return { enrollmentId: existing.id, status: 'admitted', postId: Number(postId), second: true, effectiveAt: existing.effective_at };
+    }
+    ensure(!existing || ['withdrawn', 'rejected'].includes(existing.status), '报名记录已存在，请刷新后重试', 409, 'ALREADY_APPLIED');
+    const s = postStats(db, activityId, Number(postId), at);
+    ensure(s.remaining > 0, `岗位「${s.name}」名额已满`, 409, 'CAPACITY_EXCEEDED');
+    let enrollmentId;
+    if (existing) {
+      db.run(`UPDATE enrollments SET first_post_id = ?, second_post_id = NULL, second_admitted_post_id = NULL, admitted_post_id = ?, status = 'admitted',
+        eligibility = 'ok', queue_seq = NULL, effective_at = ?, version = version + 1 WHERE id = ?`,
+      Number(postId), Number(postId), at, existing.id);
+      enrollmentId = existing.id;
+    } else {
+      const r = db.run(`INSERT INTO enrollments(activity_id, student_id, kind, first_post_id, admitted_post_id,
+        eligibility, status, submitted_at, effective_at) VALUES(?,?, 'worker', ?, ?, 'ok', 'admitted', ?, ?)`,
+      activityId, actor.id, Number(postId), Number(postId), at, at);
+      enrollmentId = Number(r.lastInsertRowid);
+    }
+    db.audit({ actorId: actor.id, action: 'enroll.worker', targetType: 'enrollment', targetId: enrollmentId,
+      detail: { activityId, postId: Number(postId), realtime: true } });
+    notifyUser(db, actor.id, { category: 'enrollment', eventKey: `enroll.worker_admitted:${enrollmentId}:${Number(postId)}`,
+      title: `报名成功：${act.title}`, body: `岗位「${post.name}」已为你保留。`, link: `/activities/${activityId}` });
+    return { enrollmentId, status: 'admitted', postId: Number(postId), second: false, effectiveAt: at };
+  });
+}
+
+/* 旧志愿字段仍保留用于历史报名；新入口不再调用旧的志愿录取流程。 */
+/* legacy applyWorker implementation moved below for historical tests. */
+export function applyWorkerLegacy(db, actor, input) {
   const { activityId, firstPostId, secondPostId = null, experience = null } = input ?? {};
   return db.tx(() => {
     const act = loadActivity(db, activityId);
@@ -194,33 +263,31 @@ export function applyParticipant(db, actor, input) {
     }
 
     const admitted = db.one(
-      "SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'participant' AND status = 'admitted'",
-      activityId
-    ).n;
-    const canAdmit = admitted < act.participant_capacity;
-    const at = nowIso();
+    "SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = ? AND kind = 'participant' AND status = 'admitted'",
+    activityId
+  ).n;
+  ensure(admitted < act.participant_capacity, '参与者名额已满', 409, 'CAPACITY_EXCEEDED');
+  const at = nowIso();
 
     let enrollmentId;
     if (existing) {
-      const seq = canAdmit ? null : nextQueueSeq(db, activityId, 'participant');
       db.run(
-        `UPDATE enrollments SET status = ?, queue_seq = ?, effective_at = ?, eligibility_note = NULL,
+        `UPDATE enrollments SET status = 'admitted', queue_seq = NULL, effective_at = ?, eligibility_note = NULL,
                 version = version + 1 WHERE id = ?`,
-        canAdmit ? 'admitted' : 'waitlisted', seq, at, existing.id
+        at, existing.id
       );
       enrollmentId = existing.id;
     } else {
-      const seq = canAdmit ? null : nextQueueSeq(db, activityId, 'participant');
       const r = db.run(
         `INSERT INTO enrollments(activity_id, student_id, kind, status, queue_seq, submitted_at, effective_at)
-         VALUES(?,?, 'participant', ?, ?, ?, ?)`,
-        activityId, actor.id, canAdmit ? 'admitted' : 'waitlisted', seq, at, at
+         VALUES(?,?, 'participant', 'admitted', NULL, ?,?)`,
+        activityId, actor.id, at, at
       );
       enrollmentId = Number(r.lastInsertRowid);
     }
 
-    // 已录取参与者后，此人的工作人员候补失去自动占位资格（12-6）
-    if (canAdmit) {
+    // 即时抢票不保留工作人员候补记录；参与者成功后另一身份若仍有旧候补，作废它。
+    {
       const workerWait = db.one(
         "SELECT * FROM enrollments WHERE activity_id = ? AND student_id = ? AND kind = 'worker' AND status IN ('pending','waitlisted')",
         activityId, actor.id
@@ -233,21 +300,19 @@ export function applyParticipant(db, actor, input) {
       }
     }
 
-    if (canAdmit) {
-      notifyUser(db, actor.id, {
-        category: 'enrollment',
-        eventKey: `enroll.participant_admitted:${enrollmentId}`,
-        title: `已录取为参与者：${act.title}`,
-        body: `${formatSchoolTime(act.start_at, schoolOffset(db))} · ${act.place}`,
-        link: `/activities/${activityId}`
-      });
-    }
+    notifyUser(db, actor.id, {
+      category: 'enrollment',
+      eventKey: `enroll.participant_admitted:${enrollmentId}`,
+      title: `报名成功：${act.title}`,
+      body: `${formatSchoolTime(act.start_at, schoolOffset(db))} · ${act.place}`,
+      link: `/activities/${activityId}`
+    });
 
     db.audit({
       actorId: actor.id, action: 'enroll.participant', targetType: 'enrollment', targetId: enrollmentId,
-      detail: { activityId, admitted: canAdmit }
+      detail: { activityId, admitted: true, realtime: true }
     });
-    return { enrollmentId, status: canAdmit ? 'admitted' : 'waitlisted' };
+    return { enrollmentId, status: 'admitted' };
   });
 }
 
@@ -644,7 +709,7 @@ export function listMine(db, actor) {
     actor.id
   );
   if (rows.length === 0) return [];
-  const postIds = [...new Set(rows.flatMap((r) => [r.first_post_id, r.second_post_id, r.admitted_post_id]).filter(Boolean))];
+  const postIds = [...new Set(rows.flatMap((r) => [r.first_post_id, r.second_post_id, r.admitted_post_id, r.second_admitted_post_id]).filter(Boolean))];
   const posts = postIds.length === 0 ? [] : db.all(
     `SELECT id, name, duties, requirements, preset_minutes, work_start, work_end FROM posts WHERE id IN (${postIds.map(() => '?').join(',')})`,
     ...postIds
@@ -663,6 +728,7 @@ export function listMine(db, actor) {
     admitRound: r.admit_round,
     firstPost: r.first_post_id ? byId.get(r.first_post_id) ?? null : null,
     secondPost: r.second_post_id ? byId.get(r.second_post_id) ?? null : null,
+    secondAdmittedPost: r.second_admitted_post_id ? byId.get(r.second_admitted_post_id) ?? null : null,
     admittedPost: r.admitted_post_id ? byId.get(r.admitted_post_id) ?? null : null,
     eligibilityNote: r.eligibility_note,
     startText: formatSchoolTime(r.start_at, offset),

@@ -137,29 +137,29 @@ export function publicActivity(db, activityId, user) {
       waitlisted: stats.participantWaitlisted,
       remaining: Math.max(0, stats.participantRemaining)
     },
-    myEnrollment: null,
+    myEnrollments: [],
     groupLink: null
   };
 
   if (user) {
-    const mine = db.one(
-      'SELECT * FROM enrollments WHERE activity_id = ? AND student_id = ? ORDER BY id DESC LIMIT 1',
+    const mine = db.all(
+      'SELECT * FROM enrollments WHERE activity_id = ? AND student_id = ? ORDER BY id',
       activityId, user.id
     );
-    if (mine) {
-      result.myEnrollment = {
-        enrollmentId: mine.id,
-        kind: mine.kind,
-        status: mine.status,
-        queueSeq: mine.queue_seq,
-        admittedPostId: mine.admitted_post_id,
-        firstPostId: mine.first_post_id,
-        secondPostId: mine.second_post_id
-      };
-      // 群入口只发给已录取者，且按身份分别下发
-      if (mine.status === 'admitted') {
-        result.groupLink = groupLinkFor(db, activityId, mine.kind);
-      }
+    result.myEnrollments = mine.map((row) => ({
+      enrollmentId: row.id,
+      kind: row.kind,
+      status: row.status,
+      queueSeq: row.queue_seq,
+      admittedPostId: row.admitted_post_id,
+      secondAdmittedPostId: row.second_admitted_post_id,
+      firstPostId: row.first_post_id,
+      secondPostId: row.second_post_id
+    }));
+    result.myEnrollment = result.myEnrollments[result.myEnrollments.length - 1] ?? null;
+    const admitted = mine.find((row) => row.status === 'admitted');
+    if (admitted) {
+      result.groupLink = groupLinkFor(db, activityId, admitted.kind);
     }
   }
   return result;
@@ -170,10 +170,7 @@ export function applyToActivity(db, user, activityId, body) {
   if (body?.kind === 'worker') {
     return applyWorker(db, user, {
       activityId,
-      firstPostId: Number(body.firstPostId),
-      secondPostId: body.secondPostId === null || body.secondPostId === undefined || body.secondPostId === ''
-        ? null : Number(body.secondPostId),
-      experience: typeof body.experience === 'string' ? body.experience.trim() || null : null
+      postId: Number(body.postId ?? body.firstPostId)
     });
   }
   if (body?.kind === 'participant') {
@@ -882,6 +879,7 @@ function shapeEnrollment(r) {
     firstPostId: r.first_post_id,
     secondPostId: r.second_post_id,
     admittedPostId: r.admitted_post_id,
+    secondAdmittedPostId: r.second_admitted_post_id,
     admitRound: r.admit_round,
     queueSeq: r.queue_seq,
     experience: r.experience ?? null,

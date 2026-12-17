@@ -120,7 +120,6 @@ function navItems(u) {
   } else {
     items.push(['#/activities', '活动', 'activities']);
     items.push(['#/my/enrollments', '我的报名', 'enrollments']);
-    items.push(['#/my/invitations', '岗位调剂', 'invitations']);
     items.push(['#/my/reports', '相关申报', 'reports']);
     items.push(['#/my/hours', '我的劳动时', 'hours']);
     items.push(['#/my/applications', '我的申请', 'applications']);
@@ -502,34 +501,23 @@ async function renderActivityDetail(id, message = '', isError = false) {
   let actionBlock = '';
   if (!isStudent(state.user)) {
     actionBlock = `<div class="notice">本活动不向你开放报名。</div>`;
-  } else if (mine && ['pending', 'admitted', 'waitlisted'].includes(mine.status)) {
+  } else if (item.myEnrollments?.some(e => ['pending', 'admitted', 'waitlisted'].includes(e.status))) {
+    const mineText = item.myEnrollments.filter(e => e.status === 'admitted').map(e => {
+      const p = item.posts.find(x => x.postId === e.admittedPostId);
+      return p ? `岗位「${esc(p.name)}」` : (e.kind === 'participant' ? '参与者' : '工作人员');
+    }).join('、');
     actionBlock = `
-      <div class="notice">
-        你已以「${KIND_TEXT[mine.kind] ?? mine.kind}」身份报名，当前状态：${STATUS_TEXT[mine.status] ?? mine.status}。
-        ${mine.queueSeq ? `候补第 ${mine.queueSeq} 位。` : ''}
-      </div>`;
+      <div class="notice">你已报名${mineText ? `：${mineText}` : ''}。点击其他岗位仍可继续报名，工作人员最多两个岗位；参与者与工作人员不能同时报名。</div>`;
   } else if (item.enrollClosed) {
     actionBlock = `<div class="notice">报名已于 ${esc(item.enrollDeadlineText)} 截止。如果已经报名，可以在「我的报名」查看状态。</div>`;
   } else {
     const options = item.posts.map((p) => `<option value="${p.postId}">${esc(p.name)}（余 ${p.remaining}）</option>`).join('');
     actionBlock = `
       <h2>报名</h2>
-      <form id="apply-form" class="card">
-        <label for="kind">报名身份</label>
-        <select id="kind">
-          <option value="participant">参与者（按报名顺序录取，不需要选岗位）</option>
-          <option value="worker">工作人员（需选择志愿岗位）</option>
-        </select>
-        <div id="worker-fields" hidden style="display:none">
-          <label for="first">第一志愿岗位</label>
-          <select id="first">${options}</select>
-          <label for="second">第二志愿（可选）</label>
-          <select id="second"><option value="">不填第二志愿</option>${options}</select>
-          <label for="exp">相关经历（可选）</label>
-          <textarea id="exp" rows="2" placeholder="简单说明你做过类似的事"></textarea>
-        </div>
-        <div style="margin-top:14px"><button type="submit">提交报名</button></div>
-      </form>`;
+      <div class="card">
+        <p>点击下方按钮即可立即占用名额。工作人员最多报名两个岗位，参与者与工作人员只能二选一。</p>
+        ${item.participant.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'worker' && e.status === 'admitted') ? '<button id="participant-apply">报名参与者</button>' : ''}
+      </div>`;
   }
 
   app.innerHTML = layout(`
@@ -553,7 +541,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
     <h2>参加这个活动会经过什么</h2>
     <div class="card">
       <ol class="steps">
-        <li>在此页报名。参与者按顺序录取；工作人员按志愿分两轮录取。</li>
+        <li>在此页点击岗位或参与者报名按钮，名额实时占用，成功后立即确认。</li>
         <li>录取后，本页与「我的报名」会出现群入口，进群对接具体安排。</li>
         <li>按上面写的时间到场，完成<strong>签到</strong>；结束时完成<strong>签退</strong>。</li>
         <li>签到签退都正常的，系统按岗位预设劳动时直接报学工批准，你不需要操作。</li>
@@ -571,8 +559,17 @@ async function renderActivityDetail(id, message = '', isError = false) {
 
     <h2>劳动岗位</h2>
     <table>
-      <thead><tr><th>岗位</th><th>职责与要求</th><th>劳动时</th><th>剩余/名额</th></tr></thead>
-      <tbody>${postRows || '<tr><td colspan="4" class="muted">未设置岗位</td></tr>'}</tbody>
+      <thead><tr><th>岗位</th><th>职责与要求</th><th>劳动时</th><th>剩余/名额</th><th>报名</th></tr></thead>
+      <tbody>${item.posts.length ? item.posts.map((p) => {
+      const enrolled = item.myEnrollments?.some(e => e.status === 'admitted' && (e.admittedPostId === p.postId || e.secondAdmittedPostId === p.postId));
+        return `<tr>
+          <td>${esc(p.name)}</td>
+          <td>${esc(p.duties ?? '—')}<div class="tiny muted">能力要求：${p.requirements ? esc(p.requirements) : '不限'}</div></td>
+          <td>${hoursText(p.presetMinutes ?? p.preset_minutes)}</td>
+          <td>${p.remaining}/${p.capacity}</td>
+          <td>${enrolled ? '<span class="badge ok">已报名</span>' : p.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'participant' && e.status === 'admitted') ? `<button class="post-apply" data-post-id="${p.postId}">报名</button>` : '<span class="muted">不可报名</span>'}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="5" class="muted">未设置岗位</td></tr>'}</tbody>
     </table>
     <p class="tiny muted">岗位劳动时为预设值，最终认定以签到签退记录与管理员批准结果为准，不是参加即得。</p>
 
@@ -588,40 +585,28 @@ async function renderActivityDetail(id, message = '', isError = false) {
 
   bindLogout();
 
-  const kindSel = document.getElementById('kind');
-  const workerFields = document.getElementById('worker-fields');
-  if (kindSel && workerFields) {
-    kindSel.addEventListener('change', () => {
-      const isWorker = kindSel.value === 'worker';
-      workerFields.hidden = !isWorker;
-      workerFields.style.display = isWorker ? 'block' : 'none';
-    });
-  }
+  app.querySelectorAll('.post-apply').forEach((btn) => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      await api(`/api/activities/${id}/apply`, { method: 'POST', body: { kind: 'worker', postId: Number(btn.dataset.postId) } });
+      await renderActivityDetail(id, '报名成功，岗位名额已立即占用。');
+    } catch (err) {
+      await renderActivityDetail(id, err.message, true);
+    }
+  }));
+  const participantBtn = document.getElementById('participant-apply');
+  if (participantBtn) participantBtn.addEventListener('click', async () => {
+    participantBtn.disabled = true;
+    try {
+      await api(`/api/activities/${id}/apply`, { method: 'POST', body: { kind: 'participant' } });
+      await renderActivityDetail(id, '报名成功，参与者名额已立即占用。');
+    } catch (err) {
+      await renderActivityDetail(id, err.message, true);
+    }
+  });
 
-  const form = document.getElementById('apply-form');
-  if (form) {
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const kind = document.getElementById('kind').value;
-      const body = { kind };
-      if (kind === 'worker') {
-        body.firstPostId = Number(document.getElementById('first').value);
-        const second = document.getElementById('second').value;
-        body.secondPostId = second ? Number(second) : null;
-        body.experience = document.getElementById('exp').value;
-      }
-      const btn = form.querySelector('button');
-      btn.disabled = true;
-      try {
-        await api(`/api/activities/${id}/apply`, { method: 'POST', body });
-        await renderActivityDetail(id, '报名已提交。');
-      } catch (err) {
-        await renderActivityDetail(id, err.message, true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  }
+  // 即时抢票不再使用旧的整页报名表单；岗位按钮和参与者按钮是唯一入口。
+
 }
 
 // ── 我的报名 ────────────────────────────────────────────────────────────
@@ -637,6 +622,7 @@ async function renderMyEnrollments() {
       <div class="row" style="margin-top:8px">
         <span class="badge">${KIND_TEXT[it.kind] ?? it.kind}</span>
         ${it.admittedPost ? `<span class="badge ok">岗位：${esc(it.admittedPost.name)}</span>` : ''}
+        ${it.secondAdmittedPost ? `<span class="badge ok">岗位：${esc(it.secondAdmittedPost.name)}</span>` : ''}
         ${it.queueSeq ? `<span class="badge warn">候补第 ${it.queueSeq} 位</span>` : ''}
       </div>
       ${it.status === 'admitted' ? `
@@ -644,7 +630,6 @@ async function renderMyEnrollments() {
           <span class="badge ${it.checkin?.checkedIn ? 'ok' : ''}">${it.checkin?.checkedIn ? '已签到' : '未签到'}</span>
           <span class="badge ${it.checkin?.checkedOut ? 'ok' : ''}">${it.checkin?.checkedOut ? '已签退' : '未签退'}</span>
         </div>` : ''}
-      ${it.firstPost ? `<div class="tiny muted" style="margin-top:6px">第一志愿：${esc(it.firstPost.name)}${it.secondPost ? ` · 第二志愿：${esc(it.secondPost.name)}` : ''}</div>` : ''}
       ${it.eligibilityNote ? `<div class="tiny muted">说明：${esc(it.eligibilityNote)}</div>` : ''}
       ${it.groupLink ? `<div style="margin-top:8px">${it.groupLink.url ? `<a href="${esc(it.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a>` : ''}${it.groupLink.note ? `<div class="tiny muted">${esc(it.groupLink.note)}</div>` : ''}</div>` : ''}
     </div>`).join('');
@@ -1843,27 +1828,10 @@ async function renderManageDetail(id, message = '', isError = false) {
     </tr>`).join('');
 
   const workerRows = item.workers.map((w) => {
-    const badge = w.status === 'admitted' ? `已录取 · 第 ${w.admitRound ?? '—'} 轮 · ${esc(postName.get(w.admittedPostId) ?? '—')}`
-      : w.status === 'waitlisted' ? `候补第 ${w.queueSeq ?? '—'} 位`
-        : w.status === 'withdrawn' ? '已退出' : '待处理';
-    const elig = w.eligibility === 'ok' ? '<span class="badge ok">符合</span>'
-      : w.eligibility === 'no' ? `<span class="badge danger">不符合</span><div class="tiny muted">${esc(w.eligibilityNote ?? '')}</div>`
-        : '<span class="badge warn">未核对</span>';
-    const canCheck = w.status === 'pending';
-    return `
-      <tr>
-        <td>${esc(w.name)}<div class="tiny muted">${esc(w.studentNo ?? '')}${w.className ? ` · ${esc(w.className)}` : ''}</div></td>
-        <td>${esc(postName.get(w.firstPostId) ?? '—')}${w.secondPostId ? `<div class="tiny muted">第二志愿：${esc(postName.get(w.secondPostId))}</div>` : ''}</td>
-        <td>${elig}</td>
-        <td>${badge}</td>
-        <td>${canCheck ? `
-          <div class="row">
-            <button class="tiny" data-elig="ok" data-id="${w.enrollmentId}" data-ver="${w.version}">符合</button>
-            <input class="tiny" data-note="${w.enrollmentId}" placeholder="不符合的原因（必填）" style="min-width:150px">
-            <button class="ghost tiny" data-elig="no" data-id="${w.enrollmentId}" data-ver="${w.version}">不符合</button>
-          </div>` : '<span class="tiny muted">已处理</span>'}
-        </td>
-      </tr>`;
+    const first = postName.get(w.admittedPostId) ?? '—';
+    const second = w.secondAdmittedPostId ? postName.get(w.secondAdmittedPostId) ?? '—' : null;
+    const status = w.status === 'admitted' ? '已录取' : w.status === 'withdrawn' ? '已退出' : w.status;
+    return `<tr><td>${esc(w.name)}<div class="tiny muted">${esc(w.studentNo ?? '')}${w.className ? ` · ${esc(w.className)}` : ''}</div></td><td>${esc(first)}${second ? `<div class="tiny muted">第二岗位：${esc(second)}</div>` : ''}</td><td>${status}</td><td><span class="tiny muted">系统按报名先后即时录取</span></td></tr>`;
   }).join('');
 
   const participantRows = item.participants.map((p) => `
@@ -1874,147 +1842,15 @@ async function renderManageDetail(id, message = '', isError = false) {
           : `<span class="badge">${esc(p.status)}</span>`}</td>
     </tr>`).join('');
 
-  // 预览区
-  let previewBlock;
-  if (!item.preview) {
-    previewBlock = `
-      <p class="muted">先核对工作人员资格，再生成建议名单。生成预览不会改变任何人的录取状态。</p>
-      <button id="gen-preview">生成分配预览</button>`;
-  } else {
-    const pv = item.preview;
-    const snap = pv.snapshot;
-    const rowOf = (a, note = '') => {
-      const p = people.get(a.studentId);
-      return `<tr>
-        <td>${esc(p?.name ?? a.studentId)}<div class="tiny muted">${esc(p?.studentNo ?? '')}</div></td>
-        <td>${esc(postName.get(a.postId) ?? '—')}</td>
-        <td>${note || (a.round ? `第 ${a.round} 轮` : '')}</td>
-      </tr>`;
-    };
-    const assignedRows = snap.assigned.map((a) => rowOf(a)).join('');
-    const waitRows = snap.waitlisted.map((a) => rowOf(a, '候补')).join('');
-    const exclRows = snap.excluded.map((a) => {
-      const p = people.get(a.studentId);
-      return `<tr>
-        <td>${esc(p?.name ?? a.studentId)}</td>
-        <td>${esc(a.reason)}</td>
-      </tr>`;
-    }).join('');
+  // 旧预览流程不再向负责人展示；录取已在学生报名时即时完成。
+  const previewBlock = '<div class="notice">系统按学生报名先后即时录取，不需要负责人生成或公布名单。</div>';
 
-    previewBlock = `
-      <div class="card">
-        <div class="spread">
-          <div>生成于 ${shortTime(pv.generatedAt)}</div>
-          <span class="badge ${pv.status === 'confirmed' ? 'ok' : pv.stale ? 'danger' : 'warn'}">${
-            pv.status === 'confirmed' ? '已公布' : pv.status === 'superseded' ? '已被新预览取代'
-              : pv.stale ? '已失效：报名或资格有变化' : '待公布'}</span>
-        </div>
-        <div class="tiny muted" style="margin-top:6px">
-          候选 ${snap.summary.candidateCount} 人 · 拟录取 ${snap.summary.assignedCount} 人 ·
-          候补 ${snap.summary.waitlistedCount} 人 · 排除 ${snap.summary.excludedCount} 人
-        </div>
-        ${pv.stale ? '<div class="notice">预览生成后有人报名或资格被改，这份名单已不能公布。请重新生成。</div>' : ''}
-        <div class="row" style="margin-top:10px">
-          ${pv.status === 'confirmed' ? '' : `<button id="gen-preview" class="ghost">重新生成预览</button>`}
-          ${pv.status === 'active' && !pv.stale ? `<button id="confirm-preview" data-preview="${pv.previewId}">公布名单</button>` : ''}
-        </div>
-      </div>
+  // 旧岗位调剂流程不再向负责人展示；保留后端接口名称以维持路由兼容。
+  const inviteBlock = '<div class="notice">岗位调剂已取消。学生自主选择岗位，系统按先来先得原则即时录取。</div>';
 
-      <h3>第一轮与第二轮拟录取</h3>
-      <table><thead><tr><th>学生</th><th>岗位</th><th>轮次</th></tr></thead>
-        <tbody>${assignedRows || '<tr><td colspan="3" class="muted">没有可录取的人</td></tr>'}</tbody></table>
+  // 旧资格审核、预览公布和岗位调剂均不再向负责人提供；即时抢票结果已在报名时确定。
+  const realtimeManagementNotice = '<div class="notice">学生自主报名，系统按先来先得原则即时录取。负责人无需、也不能进行人员审核、统一录取或岗位调剂。</div>';
 
-      <h3>候补</h3>
-      <table><thead><tr><th>学生</th><th>岗位</th><th>说明</th></tr></thead>
-        <tbody>${waitRows || '<tr><td colspan="3" class="muted">没有候补</td></tr>'}</tbody></table>
-
-      <h3>未进入名单</h3>
-      <table><thead><tr><th>学生</th><th>原因</th></tr></thead>
-        <tbody>${exclRows || '<tr><td colspan="2" class="muted">没有排除的人</td></tr>'}</tbody></table>
-      <p class="tiny muted">第一轮按第一志愿录满；第二轮用第二志愿补空位。未填报的岗位不会自动分配。</p>`;
-  }
-
-  // 岗位调剂：只能对未录取的候补工作人员发，且必须由学生本人接受
-  const INVITE_STATUS = {
-    pending: ['warn', '待学生确认'], accepted: ['ok', '学生已接受'],
-    declined: ['', '学生已拒绝'], revoked: ['', '已撤销'], expired: ['', '已过期']
-  };
-  // 接口比静态文件旧时（服务进程没重启），item.invitations 会是 undefined。
-  // 这时宁可显示「还没有调剂」，也不该让整页崩掉——崩了的人只会看到一句 JS 报错。
-  const invitations = Array.isArray(item.invitations) ? item.invitations : [];
-  const pendingOf = new Map(invitations.filter((i) => i.status === 'pending')
-    .map((i) => [i.enrollmentId, i]));
-  const candidates = item.workers.filter((w) => w.status === 'waitlisted' && !pendingOf.has(w.enrollmentId));
-  const openPosts = item.posts.filter((p) => !p.postStarted && p.remaining > 0);
-  // 调剂的发起人只有活动负责人；管理员进这个页面是查看，不该有发送入口
-  const isOwnerHere = state.user?.id === item.ownerId;
-
-  const inviteRows = invitations.map((inv) => {
-    const [cls, text] = INVITE_STATUS[inv.status] ?? ['', inv.status];
-    return `
-      <tr>
-        <td>${esc(inv.studentName ?? '—')}<div class="tiny muted">${esc(inv.studentNo ?? '')}</div></td>
-        <td>${esc(inv.postName ?? '—')}</td>
-        <td>${esc(inv.deadlineText)}</td>
-        <td><span class="badge ${cls}">${text}</span></td>
-        <td>${inv.status === 'pending' ? `
-          <div class="row">
-            <input class="tiny" data-revoke-note="${inv.invitationId}" placeholder="撤销原因（必填）" style="min-width:150px">
-            <button class="ghost tiny" data-revoke="${inv.invitationId}">撤销</button>
-          </div>` : '<span class="tiny muted">—</span>'}</td>
-      </tr>`;
-  }).join('');
-
-  const candidateCards = candidates.map((w) => {
-    if (!openPosts.length) {
-      return `<div class="card">
-        <strong>${esc(w.name)}</strong> <span class="tiny muted">${esc(w.studentNo ?? '')} · 候补第 ${w.queueSeq ?? '—'} 位</span>
-        <p class="tiny muted" style="margin:6px 0 0">目前没有还有空位、且尚未开始的岗位可调剂。</p>
-      </div>`;
-    }
-    const opts = openPosts.map((p) => `
-      <option value="${p.id}" data-max="${p.deadlineMaxInput ?? ''}" data-suggest="${p.suggestedDeadlineInput ?? ''}">
-        ${esc(p.name)}（余 ${p.remaining} 个，${esc(hoursText(p.presetMinutes ?? p.preset_minutes))}）
-      </option>`).join('');
-    const first = openPosts[0];
-    return `
-      <div class="card">
-        <div class="spread">
-          <div><strong>${esc(w.name)}</strong>
-            <span class="tiny muted">${esc(w.studentNo ?? '')}${w.className ? ` · ${esc(w.className)}` : ''} · 候补第 ${w.queueSeq ?? '—'} 位</span></div>
-          <div class="tiny muted">第一志愿 ${esc(postName.get(w.firstPostId) ?? '—')}</div>
-        </div>
-        <div class="row" style="margin-top:10px">
-          <label class="tiny" style="min-width:210px">调剂到岗位
-            <select data-post="${w.enrollmentId}">${opts}</select>
-          </label>
-          <label class="tiny">答复截止
-            <input type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" data-deadline="${w.enrollmentId}"
-              value="${first.suggestedDeadlineInput ?? ''}" max="${first.deadlineMaxInput ?? ''}">
-          </label>
-        </div>
-        <div class="tiny muted" style="margin-top:4px">截止时间不能晚于该岗位工作开始（${esc(first.workStartText ?? '以岗位安排为准')}）。</div>
-        <input data-invite-note="${w.enrollmentId}" placeholder="给学生的说明（选填）" style="margin-top:8px">
-        <div class="row" style="margin-top:8px">
-          <button data-invite="${w.enrollmentId}">提出调剂</button>
-        </div>
-        <p class="tiny muted" style="margin-bottom:0">学生须在「我的岗位调剂」里自己确认，未回应视为未接受。发出后该岗位名额即为他预留，别人看到的剩余数会减一。</p>
-      </div>`;
-  }).join('');
-
-  const inviteBlock = `
-    <p class="muted">正常录取由系统按两轮规则自己完成，不需要你逐个挑人。调剂是例外通道：
-      只在系统无法自动决定时用（候补人明确不能来、岗位与志愿冲突等），且必须学生本人确认，不能代点。</p>
-    ${invitations.length
-    ? `<table><thead><tr><th>学生</th><th>岗位</th><th>答复截止</th><th>状态</th><th>操作</th></tr></thead>
-         <tbody>${inviteRows}</tbody></table>`
-    : '<p class="tiny muted">本活动还没有发出过调剂。</p>'}
-    ${isOwnerHere && candidates.length
-    ? `<h3>可调剂的候补人员</h3>${candidateCards}`
-    : '<p class="tiny muted">目前没有等待调剂的候补工作人员。候补在公布名单时产生；调剂由活动负责人发起。</p>'}`;
-
-  // 异常申报：只有负责人能提交；表单按类型给不同模板，身份由类型决定，不让人自己选
-  let reports = [];
   try { ({ items: reports } = await api(`/api/manage/activities/${id}/reports`)); } catch { reports = []; }
   const admittedPeople = [...item.workers, ...item.participants].filter((p) => p.status === 'admitted');
   const personOptions = admittedPeople.map((p) => {
@@ -2065,21 +1901,22 @@ async function renderManageDetail(id, message = '', isError = false) {
     <table><thead><tr><th>岗位</th><th>劳动时</th><th>已录/名额</th><th>剩余</th></tr></thead>
       <tbody>${postRows || '<tr><td colspan="4" class="muted">无岗位</td></tr>'}</tbody></table>
 
-    <h2>工作人员报名与资格核对</h2>
-    <p class="muted">只有「符合」的人进入分配预览。不符合必须写原因，学生会看到。</p>
-    <table><thead><tr><th>学生</th><th>志愿</th><th>资格</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody>${workerRows || '<tr><td colspan="5" class="muted">还没有工作人员报名</td></tr>'}</tbody></table>
+    <h2>工作人员报名（系统即时录取）</h2>
+    ${realtimeManagementNotice}
+    <table><thead><tr><th>学生</th><th>岗位</th><th>状态</th><th>说明</th></tr></thead>
+      <tbody>${workerRows || '<tr><td colspan="4" class="muted">还没有工作人员报名</td></tr>'}</tbody></table>
 
-    <h2>参与者报名</h2>
+    <h2>参与者报名（系统即时录取）</h2>
     <table><thead><tr><th>学生</th><th>状态</th></tr></thead>
       <tbody>${participantRows || '<tr><td colspan="2" class="muted">还没有参与者报名</td></tr>'}</tbody></table>
     <p class="tiny muted">参与者按报名顺序录取，不需要核对资格，也不参与两轮分配；参与劳动不自动计劳动时，如需计入由你在下方「异常申报」里提交。</p>
 
-    <h2>两轮分配与公布</h2>
+    <h2>报名结果</h2>
+    ${realtimeManagementNotice}
     ${previewBlock}
 
     <h2>岗位调剂</h2>
-    ${inviteBlock}
+    ${realtimeManagementNotice}
 
     <h2>现场签到</h2>
     <div class="card" id="checkin-zone">
@@ -2203,113 +2040,7 @@ async function renderManageDetail(id, message = '', isError = false) {
     });
   }
 
-  app.querySelectorAll('[data-elig]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const enrollmentId = Number(btn.dataset.id);
-      const eligibility = btn.dataset.elig;
-      const noteEl = app.querySelector(`[data-note="${enrollmentId}"]`);
-      const note = noteEl ? noteEl.value.trim() : '';
-      if (eligibility === 'no' && !note) { await renderManageDetail(id, '不符合必须写原因，学生要看到理由。', true); return; }
-      try {
-        await api(`/api/enrollments/${enrollmentId}/eligibility`, {
-          method: 'POST',
-          body: { eligibility, note: note || null, expectedVersion: Number(btn.dataset.ver) }
-        });
-        await renderManageDetail(id, eligibility === 'ok' ? '已标记为符合。' : '已标记为不符合，学生能看到原因。');
-      } catch (err) {
-        await renderManageDetail(id, err.message, true);
-      }
-    });
-  });
-
-  const gen = document.getElementById('gen-preview');
-  if (gen) {
-    gen.addEventListener('click', async () => {
-      gen.disabled = true;
-      try {
-        const r = await api(`/api/manage/activities/${id}/preview`, { method: 'POST' });
-        await renderManageDetail(id, `预览已生成：拟录取 ${r.summary.assignedCount} 人，候补 ${r.summary.waitlistedCount} 人。确认无误再公布。`);
-      } catch (err) {
-        await renderManageDetail(id, err.message, true);
-      } finally {
-        gen.disabled = false;
-      }
-    });
-  }
-
-  const conf = document.getElementById('confirm-preview');
-  if (conf) {
-    conf.addEventListener('click', () => armConfirm(conf, '再点一次公布', async () => {
-      try {
-        const r = await api(`/api/manage/activities/${id}/preview/${conf.dataset.preview}/confirm`, { method: 'POST' });
-        await renderManageDetail(id, `名单已公布：录取 ${r.assignedCount ?? ''} 人，候补 ${r.waitlistedCount ?? ''} 人。学生端状态已更新。`);
-      } catch (err) {
-        await renderManageDetail(id, err.message, true);
-      }
-    }));
-  }
-
-  // 岗位调剂：换岗位时截止上限与建议值跟着换，避免填到该岗位开工之后
-  app.querySelectorAll('[data-post]').forEach((sel) => {
-    sel.addEventListener('change', () => {
-      const enrollmentId = sel.dataset.post;
-      const dl = app.querySelector(`[data-deadline="${enrollmentId}"]`);
-      const opt = sel.selectedOptions[0];
-      if (!dl || !opt) return;
-      dl.max = opt.dataset.max ?? '';
-      dl.value = opt.dataset.suggest ?? dl.value;
-    });
-  });
-
-  app.querySelectorAll('[data-invite]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const enrollmentId = Number(btn.dataset.invite);
-      const sel = app.querySelector(`[data-post="${enrollmentId}"]`);
-      const dl = app.querySelector(`[data-deadline="${enrollmentId}"]`);
-      const noteEl = app.querySelector(`[data-invite-note="${enrollmentId}"]`);
-      const deadline = dl?.value;
-      if (!sel || !deadline) {
-        await renderManageDetail(id, '请选择岗位并填写答复截止时间。', true);
-        return;
-      }
-      btn.disabled = true;
-      try {
-        await api(`/api/manage/activities/${id}/invitations`, {
-          method: 'POST',
-          body: {
-            enrollmentId,
-            postId: Number(sel.value),
-            deadline,
-            note: noteEl?.value.trim() || null
-          }
-        });
-        await renderManageDetail(id, '调剂已发出。学生在「我的岗位调剂」确认后才算录取，未回应视为未接受。');
-      } catch (err) {
-        await renderManageDetail(id, err.message, true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  });
-
-  app.querySelectorAll('[data-revoke]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const invitationId = Number(btn.dataset.revoke);
-      const noteEl = app.querySelector(`[data-revoke-note="${invitationId}"]`);
-      const reason = noteEl?.value.trim();
-      if (!reason) {
-        await renderManageDetail(id, '撤销调剂必须写原因，学生要看到理由。', true);
-        return;
-      }
-      try {
-        await api(`/api/invitations/${invitationId}/revoke`, { method: 'POST', body: { reason } });
-        await renderManageDetail(id, '调剂已撤销。该岗位预留已释放，学生回到原候补顺位。');
-      } catch (err) {
-        await renderManageDetail(id, err.message, true);
-      }
-    });
-  });
-
+  // 即时抢票不需要负责人生成或确认录取名单。
   // ── 异常申报：按类型出模板、自动保存草稿、按类型组装 people ──
   const repFields = document.getElementById('rep-fields');
   if (repFields) {
@@ -3175,7 +2906,6 @@ async function render() {
     else if (parts[0] === 'my' && parts[1] === 'applications' && parts[2]) await renderApplicationDetail(Number(parts[2]));
     else if (parts[0] === 'my' && parts[1] === 'applications') await renderMyApplications();
     else if (parts[0] === 'my' && parts[1] === 'enrollments') await renderMyEnrollments();
-    else if (parts[0] === 'my' && parts[1] === 'invitations') await renderMyInvitations();
     else if (parts[0] === 'my' && parts[1] === 'messages') await renderMessages('', false, parts[2] === 'unread');
     else if (parts[0] === 'my' && parts[1] === 'reports') await renderMyReports();
     else if (parts[0] === 'my' && parts[1] === 'hours') await renderMyHours();

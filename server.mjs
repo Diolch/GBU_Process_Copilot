@@ -435,28 +435,19 @@ router.get('/api/manage/activities/:id/enrollments', async (ctx) => {
 router.post('/api/enrollments/:id/eligibility', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const body = await readJson(ctx.req);
-  return { ok: true, ...setEligibilityFor(db, ctx.user, {
-    enrollmentId: Number(ctx.params.id),
-    eligibility: body.eligibility,
-    note: body.note ?? null,
-    expectedVersion: Number(body.expectedVersion)
-  }) };
+  throw new AppError('RECRUITMENT_REVIEW_DISABLED', '报名已改为学生自主报名，系统按先来先得即时录取', 410);
 });
 
 // 生成预览：只落建议名单，不改录取状态
 router.post('/api/manage/activities/:id/preview', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const r = createPreview(db, ctx.user, { activityId: Number(ctx.params.id) });
-  return { ok: true, previewId: r.previewId, summary: r.snapshot.summary, snapshot: r.snapshot };
+  throw new AppError('RECRUITMENT_REVIEW_DISABLED', '报名已改为学生自主报名，系统按先来先得即时录取', 410);
 });
 
 // 公布：整批一次提交，失败则整批不生效
 router.post('/api/manage/activities/:id/preview/:previewId/confirm', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  return { ok: true, ...confirmPreviewFor(db, ctx.user, {
-    activityId: Number(ctx.params.id),
-    previewId: Number(ctx.params.previewId)
-  }) };
+  throw new AppError('RECRUITMENT_REVIEW_DISABLED', '报名已改为学生自主报名，系统按先来先得即时录取', 410);
 });
 
 // 名单公布后：对未录取的候补工作人员提出岗位调剂（学生须自己接受）
@@ -468,13 +459,7 @@ router.get('/api/manage/activities/:id/invitations', async (ctx) => {
 router.post('/api/manage/activities/:id/invitations', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const body = await readJson(ctx.req);
-  return { ok: true, ...sendInvitationFor(db, ctx.user, {
-    activityId: Number(ctx.params.id),
-    enrollmentId: Number(body.enrollmentId),
-    postId: Number(body.postId),
-    deadline: body.deadline,
-    note: body.note ?? null
-  }) };
+  throw new AppError('RECRUITMENT_REVIEW_DISABLED', '岗位调剂已取消，请由学生自主选择岗位报名', 410);
 });
 
 router.post('/api/invitations/:id/revoke', async (ctx) => {
