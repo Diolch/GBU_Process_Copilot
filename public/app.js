@@ -1851,6 +1851,7 @@ async function renderManageDetail(id, message = '', isError = false) {
   // 旧资格审核、预览公布和岗位调剂均不再向负责人提供；即时抢票结果已在报名时确定。
   const realtimeManagementNotice = '<div class="notice">学生自主报名，系统按先来先得原则即时录取。负责人无需、也不能进行人员审核、统一录取或岗位调剂。</div>';
 
+  let reports = [];
   try { ({ items: reports } = await api(`/api/manage/activities/${id}/reports`)); } catch { reports = []; }
   const admittedPeople = [...item.workers, ...item.participants].filter((p) => p.status === 'admitted');
   const personOptions = admittedPeople.map((p) => {
