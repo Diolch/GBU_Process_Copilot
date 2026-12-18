@@ -326,6 +326,8 @@ export function submitPlan(db, user, body) {
     applicationId: result.applicationId, versionId: result.versionId, userId: user.id, file: planFile
   });
 
+  // 群二维码在审核通过、发布前选择，不在申请提交阶段上传。
+
   // 草稿留着只会让人下次进来看到已提交的旧内容，提交成功即清
   dropDraftAfterSubmit(db, user);
 
@@ -653,8 +655,8 @@ export function adminListUsers(db, user, { scope = 'all' } = {}) {
 //   2. 发布之后岗位锁定，只允许改时间与地点；
 //   3. 时间地点改动要重新走两级审核，通过后重新发布才生效。
 
-export function publishPlan(db, user, { applicationId }) {
-  return publishActivity(db, user, { applicationId });
+export function publishPlan(db, user, { applicationId, uploadRoot, groupQrFiles }) {
+  return publishActivity(db, user, { applicationId, uploadRoot, groupQrFiles });
 }
 
 export function startRevisionPlan(db, user, { applicationId, expectedVersion }) {
@@ -855,6 +857,10 @@ export function activityEnrollments(db, user, activityId) {
     stats: data.stats,
     workers: data.workers.map(shapeEnrollment),
     participants: data.participants.map(shapeEnrollment),
+    groupLinks: db.all(
+      'SELECT kind, qr_attachment_id AS qrAttachmentId, url, note FROM group_links WHERE activity_id = ?',
+      activityId
+    ),
     preview: pv ? {
       previewId: pv.id,
       status: pv.status,

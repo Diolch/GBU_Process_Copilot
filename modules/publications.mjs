@@ -13,6 +13,7 @@
 import { ensure, nowIso } from '../core/db.mjs';
 import { notifyUser, notifyUsers, enrolledStudentIds } from '../core/notify.mjs';
 import { hasRole, validateGuideTeacher } from './applications.mjs';
+import { saveQrFile } from './group-qr.mjs';
 import { toUtcIso, parseSchoolTime, formatSchoolTime, DEFAULT_TZ_OFFSET } from './school-time.mjs';
 
 /** 学生可见的白名单字段。用白名单而不是黑名单：新增内部字段不会被顺手泄露。 */
@@ -306,6 +307,13 @@ export function publishActivity(db, actor, input) {
     const guideId = validateGuideTeacher(db, payload);
 
     const links = readGroupLinks(input);
+    if (input?.qrChoices) {
+      for (const kind of ['worker', 'participant']) {
+        const choice = input.qrChoices[kind];
+        ensure(choice === 'upload' || choice === 'none', `请选择${kind === 'worker' ? '工作人员' : '参与者'}群码：上传或不上传`);
+        if (choice === 'upload') ensure(input.groupQrFiles?.[kind], `${kind === 'worker' ? '工作人员' : '参与者'}群码选择上传时必须提供图片`);
+      }
+    }
     const at = nowIso();
     const publicPayload = toPublicPayload(payload);
     publicPayload.start_at = startUtc;
@@ -365,6 +373,29 @@ export function publishActivity(db, actor, input) {
           body: `新的安排：${payload.place.trim()}${placeNote ? `（${placeNote}）` : ''}，`
             + `${formatSchoolTime(startUtc, offset)} – ${formatSchoolTime(endUtc, offset)}。`,
         });
+      }
+    }
+
+    if (input?.qrChoices) {
+      for (const kind of ['worker', 'participant']) {
+        if (input.qrChoices[kind] !== 'upload') continue;
+        const saved = saveQrFile(db, input.uploadRoot, { activityId, userId: actor.id, file: input.groupQrFiles[kind] });
+        links[kind] = { url: null, qrAttachmentId: saved.id, note: null };
+      }
+    } else for (const [index, kind] of ['worker', 'participant'].entries()) {
+      const stagedTargetId = applicationId * 2 + index;
+      const staged = db.one(
+        'SELECT id FROM attachments WHERE target_type = ? AND target_id = ? ORDER BY id DESC LIMIT 1',
+        'activity_group_qr', stagedTargetId
+      );
+      if (staged) {
+        db.run('UPDATE attachments SET target_id = ? WHERE id = ?', activityId, staged.id);
+        links[kind] = { ...(links[kind] ?? { url: null, qrAttachmentId: null, note: null }), qrAttachmentId: staged.id };
+      }
+      const file = input?.groupQrFiles?.[kind];
+      if (file) {
+        const saved = saveQrFile(db, input.uploadRoot, { activityId, userId: actor.id, file });
+        links[kind] = { ...(links[kind] ?? { url: null, qrAttachmentId: null, note: null }), qrAttachmentId: saved.id };
       }
     }
 

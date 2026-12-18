@@ -33,6 +33,8 @@ import {
 } from './modules/reports.mjs';
 import { evidenceFile, MAX_BYTES as MAX_IMAGE_BYTES, MAX_IMAGES } from './modules/evidence.mjs';
 import { planFileForVersion } from './modules/application-files.mjs';
+import { qrFile, saveQrFile } from './modules/group-qr.mjs';
+import { groupLinkFor, setGroupLink } from './modules/publications.mjs';
 import {
   generateDrafts, listRecords, approveRecords, listEndedActivities, importHoursBatch
 } from './modules/records.mjs';
@@ -195,6 +197,43 @@ router.get('/api/activities/:id', async (ctx) => {
   return { ok: true, item };
 });
 
+router.get('/api/activity-group-qr/:attachmentId', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const attachmentId = Number(ctx.params.attachmentId);
+  const found = qrFile(db, UPLOAD_ROOT, attachmentId);
+  if (!found) throw new AppError('QR_NOT_FOUND', '群二维码不存在', 404);
+  const link = db.one('SELECT activity_id, kind FROM group_links WHERE qr_attachment_id = ?', attachmentId);
+  if (!link) throw new AppError('QR_NOT_FOUND', '群二维码不存在', 404);
+  const admitted = db.one(
+    `SELECT 1 FROM enrollments WHERE activity_id = ? AND student_id = ? AND kind = ? AND status = 'admitted'`,
+    link.activity_id, ctx.user.id, link.kind
+  );
+  if (!admitted) throw new AppError('FORBIDDEN', '当前账号无权查看该群二维码', 403);
+  let buf;
+  try { buf = fs.readFileSync(found.abs); } catch { throw new AppError('QR_GONE', '群二维码文件不存在', 404); }
+  ctx.res.writeHead(200, {
+    'Content-Type': found.row.mime,
+    'Content-Length': buf.length,
+    'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'
+  });
+  ctx.res.end(buf);
+  return undefined;
+});
+
+router.post('/api/manage/activities/:id/group-links', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  const activityId = Number(ctx.params.id);
+  const saved = body.qrFile ? saveQrFile(db, UPLOAD_ROOT, {
+    activityId, targetId: activityId, userId: ctx.user.id, file: body.qrFile
+  }) : null;
+  return { ok: true, ...setGroupLink(db, ctx.user, {
+    activityId, kind: body.kind,
+    qrAttachmentId: saved?.id ?? (Number.isInteger(body.qrAttachmentId) ? body.qrAttachmentId : null),
+    url: body.url, note: body.note
+  }) };
+});
+
 router.post('/api/activities/:id/apply', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const body = await readJson(ctx.req);
@@ -350,7 +389,15 @@ router.post('/api/applications/:id/withdraw', async (ctx) => {
 // 发布：只有两级审核都通过才允许；发布后内容锁定
 router.post('/api/applications/:id/publish', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  return { ok: true, ...publishPlan(db, ctx.user, { applicationId: Number(ctx.params.id) }) };
+  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  const qrChoices = body.qrChoices;
+  if (!qrChoices || ['worker', 'participant'].some((kind) => !['upload', 'none'].includes(qrChoices[kind]))) {
+    throw new AppError('QR_CHOICE_REQUIRED', '发布前必须分别选择工作人员群码和参与者群码：上传或不上传', 400);
+  }
+  body.qrChoices = qrChoices;
+  body.applicationId = Number(ctx.params.id);
+  body.uploadRoot = UPLOAD_ROOT;
+  return { ok: true, ...publishPlan(db, ctx.user, body) };
 });
 
 // 修改：已发布只能改时间与地点，改完重新走两级审核

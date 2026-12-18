@@ -21,10 +21,6 @@ export const PLAN_FIELDS = [
     help: '只给审核员看，不会展示给学生。填能联系到你的号码。'
   },
   {
-    key: 'background', label: '活动背景与目的', type: 'textarea', required: true, max: 800,
-    help: '为什么办这个活动、想解决什么问题。写具体，别抄文件。'
-  },
-  {
     key: 'content', label: '活动内容与形式', type: 'textarea', required: true, max: 800,
     help: '具体做什么、怎么组织、分几组。'
   },
@@ -227,8 +223,6 @@ export function renderPlanDocument(payload, meta = {}) {
   lines.push('');
 
   lines.push('## 二、活动内容');
-  lines.push('');
-  lines.push(`**背景与目的**：${dash(payload.background)}`);
   lines.push('');
   lines.push(`**内容与形式**：${dash(payload.content)}`);
   lines.push('');

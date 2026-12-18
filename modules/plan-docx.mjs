@@ -146,7 +146,6 @@ export async function renderPlanDocx(payload, meta = {}) {
     new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, borders, rows: kvRows }),
 
     sectionTitle('二、活动内容'),
-    para(`背景与目的：${dash(payload.background)}`, { after: 120 }),
     para(`内容与形式：${dash(payload.content)}`, { after: 120 }),
     para(`活动流程：${dash(payload.process)}`, { after: 120 }),
 

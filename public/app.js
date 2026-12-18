@@ -115,7 +115,7 @@ function navItems(u) {
     items.push(['#/activities', '活动浏览', 'activities']);
   } else if (canReviewUser(u)) {
     items.push(['#/reviews', '待我审核', 'reviews']);
-    items.push(['#/export', '劳动时导出', 'export']);
+    if (u.roles.includes('office')) items.push(['#/export', '劳动时导出', 'export']);
     items.push(['#/activities', '活动浏览', 'activities']);
   } else {
     items.push(['#/activities', '活动', 'activities']);
@@ -389,6 +389,15 @@ function fileToBase64(file) {
   });
 }
 
+async function readQrFile(root, id) {
+  const file = root.querySelector(`#${id}`)?.files?.[0];
+  if (!file) return null;
+  const mime = String(file.type || '').toLowerCase();
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(mime)) throw new Error('群聊二维码仅支持 PNG、JPG 或 WEBP 图片');
+  if (file.size > 3 * 1024 * 1024) throw new Error('群聊二维码不能超过 3MB');
+  return { name: file.name || '群聊二维码', mime, base64: await fileToBase64(file) };
+}
+
 async function readPlanFile(root) {
   const file = root.querySelector('#plan-file')?.files?.[0];
   if (!file) return null;
@@ -578,6 +587,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
     ${item.groupLink ? `
       <h2>群入口</h2>
       <div class="card">
+        ${item.groupLink.qrAttachmentId ? `<p><img src="/api/activity-group-qr/${item.groupLink.qrAttachmentId}" alt="群聊二维码" style="max-width:240px;max-height:240px"></p>` : ''}
         ${item.groupLink.url ? `<p><a href="${esc(item.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a></p>` : ''}
         ${item.groupLink.note ? `<p class="tiny muted">${esc(item.groupLink.note)}</p>` : ''}
       </div>` : ''}
@@ -631,7 +641,7 @@ async function renderMyEnrollments() {
           <span class="badge ${it.checkin?.checkedOut ? 'ok' : ''}">${it.checkin?.checkedOut ? '已签退' : '未签退'}</span>
         </div>` : ''}
       ${it.eligibilityNote ? `<div class="tiny muted">说明：${esc(it.eligibilityNote)}</div>` : ''}
-      ${it.groupLink ? `<div style="margin-top:8px">${it.groupLink.url ? `<a href="${esc(it.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a>` : ''}${it.groupLink.note ? `<div class="tiny muted">${esc(it.groupLink.note)}</div>` : ''}</div>` : ''}
+      ${it.groupLink ? `<div style="margin-top:8px">${it.groupLink.qrAttachmentId ? `<p><img src="/api/activity-group-qr/${it.groupLink.qrAttachmentId}" alt="群聊二维码" style="max-width:200px;max-height:200px"></p>` : ''}${it.groupLink.url ? `<a href="${esc(it.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a>` : ''}${it.groupLink.note ? `<div class="tiny muted">${esc(it.groupLink.note)}</div>` : ''}</div>` : ''}
     </div>`).join('');
 
   app.innerHTML = layout(`<h1>我的报名</h1>${rows || '<div class="empty">还没有报名任何活动。</div>'}`, 'enrollments');
@@ -913,6 +923,13 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
       <input id="title" maxlength="60" value="${esc(p.title ?? '')}">
       <div class="hint">一句话说清做什么，不要写「有意义的活动」这类看不出内容的话。</div>
 
+      <label for="category">活动类型</label>
+      <select id="category" required>
+        <option value="">请选择类型</option>
+        ${CATEGORIES.map((c) => `<option value="${c.code}" ${p.category === c.code ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+      </select>
+      <div class="hint">请选择最符合活动内容的一项。</div>
+
       <label for="content">活动内容与形式</label>
       <textarea id="content" rows="3" maxlength="800">${esc(p.content ?? '')}</textarea>
 
@@ -958,21 +975,8 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
         <input id="reviewer-search" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索一级审核人">
         <select id="reviewer"><option value="">请选择一级审核人</option>${reviewerOpts}</select>
         <div class="hint">可选择全体老师（包括学工老师），不根据指导老师自动选择审核人。</div>` : ''}
-      <details style="margin-top:16px" ${p.category ? '' : 'open'}><summary>分类与补充信息（分类必选）</summary>
-      <label for="category">活动分类</label>
-      <select id="category">
-        <option value="">请选择分类</option>
-        ${CATEGORIES.map((c) => `<option value="${c.code}" ${p.category === c.code ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-      </select>
-      <div class="hint">四选一：场馆运营维护、社会文化实践、校园劳动、其他。</div>
-
-      <label for="background">活动背景与目的</label>
-      <textarea id="background" rows="3" maxlength="800">${esc(p.background ?? '')}</textarea>
-
       <label for="safety">安全与应急（选填）</label>
       <textarea id="safety" rows="2" maxlength="600">${esc(p.safety ?? '')}</textarea>
-
-      </details>
       <div class="hint" style="margin-top:12px">活动申请方案（选填）：<a href="/api/application-plan-template" download>下载方案模板</a>，填写后上传给审核老师查看。</div>
       <input id="plan-file" type="file" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="上传活动申请方案">
 
@@ -1185,7 +1189,8 @@ async function renderApplyForm(message = '', isError = false) {
     const btn = document.getElementById('submit-plan');
     btn.disabled = true;
     try {
-      await api('/api/applications', { method: 'POST', body: { payload: readPlanForm(form), reviewerId, planFile: await readPlanFile(form) } });
+      const payload = readPlanForm(form);
+      await api('/api/applications', { method: 'POST', body: { payload, reviewerId, planFile: await readPlanFile(form) } });
       location.hash = '#/my/applications';
       await renderMyApplications(isReviewExempt(state.user) ? '方案已提交，免审待发布。' : '申请已提交，等待审核。');
     } catch (err) {
@@ -1301,6 +1306,19 @@ async function renderApplicationDetail(id, message = '', isError = false) {
     }
   }
 
+  const publishQrBlock = item.isOwner && item.stage === 'approved' ? `
+    <h2>发布前设置群二维码</h2>
+    <div class="card" id="publish-qr-card">
+      <p class="muted">发布前必须分别选择工作人员群码和参与群码：上传二维码，或明确选择“不上传”。上传后仅对应类型的已录取人员可见。</p>
+      ${[['worker', '工作人员'], ['participant', '参与者']].map(([kind, label]) => `
+        <fieldset style="margin:10px 0;padding:10px">
+          <legend>${label}群码</legend>
+          <label><input type="radio" name="publish-${kind}-choice" value="upload"> 上传二维码</label>
+          <label style="margin-left:12px"><input type="radio" name="publish-${kind}-choice" value="none"> 不上传</label>
+          <input id="publish-${kind}-qr" type="file" accept="image/png,image/jpeg,image/webp" style="display:block;margin-top:8px" disabled>
+        </fieldset>`).join('')}
+      <p class="tiny muted" id="publish-qr-state"></p>
+    </div>` : '';
   const revisionNote = item.canRevision
     ? `<div class="notice">本活动已通过审核，内容已锁定。要改内容需发起「修改」并按申报身份重新处理审核流程，期间活动暂停展示；发布后只改时间或场地则只走一级审核，且须在改期截止前提出。</div>`
     : '';
@@ -1338,6 +1356,7 @@ async function renderApplicationDetail(id, message = '', isError = false) {
     ${planViewHtml(item)}
 
     ${reviewBlock}
+    ${publishQrBlock}
     ${ownerBlock}
     ${revisionNote}
 
@@ -1381,12 +1400,34 @@ async function renderApplicationDetail(id, message = '', isError = false) {
     }));
   }
 
+  const publishQrCard = document.getElementById('publish-qr-card');
+  if (publishQrCard) {
+    for (const kind of ['worker', 'participant']) {
+      publishQrCard.querySelectorAll(`input[name="publish-${kind}-choice"]`).forEach((radio) => radio.addEventListener('change', () => {
+        const file = document.getElementById(`publish-${kind}-qr`);
+        if (file) file.disabled = radio.value !== 'upload' || !radio.checked;
+        if (radio.value === 'none' && radio.checked && file) file.value = '';
+      }));
+    }
+  }
   const pub = document.getElementById('publish');
   if (pub) {
     pub.addEventListener('click', async () => {
       pub.disabled = true;
       try {
-        const r = await api(`/api/applications/${id}/publish`, { method: 'POST' });
+        const groupQrFiles = {};
+        const qrChoices = {};
+        for (const [kind, label] of [['worker', '工作人员'], ['participant', '参与者']]) {
+          const choice = document.querySelector(`input[name="publish-${kind}-choice"]:checked`)?.value;
+          if (!choice) throw new Error(`请选择${label}群码：上传或不上传`);
+          qrChoices[kind] = choice;
+          if (choice === 'upload') {
+            const file = await readQrFile(document, `publish-${kind}-qr`);
+            if (!file) throw new Error(`请选择${label}群码图片，或选择“不上传”`);
+            groupQrFiles[kind] = file;
+          }
+        }
+        const r = await api(`/api/applications/${id}/publish`, { method: 'POST', body: { qrChoices, groupQrFiles } });
         const warn = (r.warnings ?? []).length ? ` 提示：${r.warnings.join('；')}` : '';
         await renderApplicationDetail(id, `已发布，学生现在能在活动列表看到它。${warn}`);
       } catch (err) {
@@ -1859,7 +1900,18 @@ async function renderManageDetail(id, message = '', isError = false) {
     return `<option value="${p.studentId}">${esc(p.name)}（${p.kind === 'worker' ? '工作人员' : '参与者'}${post ? ` · ${esc(post)}` : ''}）</option>`;
   }).join('');
 
-  const reportForm = isOwnerHere ? `
+  const groupLinks = Object.fromEntries((item.groupLinks ?? []).map((x) => [x.kind, x]));
+  const groupQrBlock = `
+    <h2>活动群聊二维码</h2>
+    <div class="card">
+      <p class="muted">二维码仅向对应身份的已录取学生展示。选择新图片后保存即可替换，留空不会改变原图片。</p>
+      ${['worker', 'participant'].map((kind) => {
+        const label = kind === 'worker' ? '工作群码' : '参与群码';
+        const link = groupLinks[kind];
+        return `<div style="margin-top:12px"><strong>${label}</strong>${link?.qrAttachmentId ? `<div><img src="/api/activity-group-qr/${link.qrAttachmentId}" alt="${label}" style="max-width:180px;max-height:180px"></div>` : '<div class="tiny muted">尚未上传</div>'}<input id="manage-${kind}-qr" type="file" accept="image/png,image/jpeg,image/webp"><button class="ghost tiny manage-qr-save" data-kind="${kind}" style="margin-left:8px">保存${label}</button><span class="tiny muted" id="manage-${kind}-qr-state" style="margin-left:8px"></span></div>`;
+      }).join('')}
+    </div>`;
+    const reportForm = isOwnerHere ? `
     <p class="muted">只有出现异常才填这张单子。正常签到由系统整理后直报管理员，不需要你逐人确认。</p>
     <div class="card">
       <label for="rep-type">这是哪种情况</label>
@@ -1947,10 +1999,29 @@ async function renderManageDetail(id, message = '', isError = false) {
       </div>
     </div>
 
+    <h2>活动群聊二维码</h2>
+    ${groupQrBlock}
+
     <h2>异常申报</h2>
     ${reportsBlock}
   `, 'manage');
   bindLogout();
+
+  document.querySelectorAll('.manage-qr-save').forEach((btn) => btn.addEventListener('click', async () => {
+    const kind = btn.dataset.kind;
+    const stateEl = document.getElementById(`manage-${kind}-qr-state`);
+    btn.disabled = true;
+    if (stateEl) stateEl.textContent = '保存中…';
+    try {
+      const qrFile = await readQrFile(document, `manage-${kind}-qr`);
+      if (!qrFile) throw new Error('请选择一张二维码图片');
+      await api(`/api/manage/activities/${id}/group-links`, { method: 'POST', body: { kind, qrFile } });
+      await renderManageDetail(id, `${kind === 'worker' ? '工作群码' : '参与群码'}已更新。`);
+    } catch (err) {
+      if (stateEl) stateEl.textContent = err.message;
+      btn.disabled = false;
+    }
+  }));
 
   // ── 现场签到二维码：60 秒一档，自动刷新 ──
   const qrZone = document.getElementById('checkin-zone');

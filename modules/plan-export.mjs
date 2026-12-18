@@ -99,7 +99,6 @@ ${rows.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></
 </table>
 
 <h2>二、活动内容</h2>
-<p class="field"><b>背景与目的：</b>${escapeHtml(dash(payload.background))}</p>
 <p class="field"><b>内容与形式：</b>${escapeHtml(dash(payload.content))}</p>
 <p class="field"><b>活动流程：</b>${escapeHtml(dash(payload.process))}</p>
 
