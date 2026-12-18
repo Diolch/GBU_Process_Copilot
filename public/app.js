@@ -124,7 +124,7 @@ function navItems(u) {
     items.push(['#/my/hours', '我的劳动时', 'hours']);
     items.push(['#/my/applications', '我的申请', 'applications']);
   }
-  if (isTeachingStaff(u) && !items.some(([, , key]) => key === 'applications')) items.push(['#/my/applications', '活动申报', 'applications']);
+  if (isTeachingStaff(u) && !items.some(([, , key]) => key === 'applications')) items.push(['#/my/applications', '活动申请', 'applications']);
   // 只有活动负责人才有这一栏（管理员不负责活动，负责的是学生/老师自己）。
   if (u.roles.includes('owner')) items.push(['#/manage', '我的负责', 'manage']);
   items.push(['#/my/messages', '消息', 'messages']);
@@ -1001,28 +1001,31 @@ function checkSchedule(root) {
 
 /** 从表单读出一份原始 payload（草稿可直接存，提交时由服务端校验）。 */
 function readPlanForm(root) {
+  const value = (selector, fallback = '') => root.querySelector(selector)?.value ?? fallback;
+  const text = (selector) => String(value(selector, '')).trim();
   const posts = [...root.querySelectorAll('.post-row')].map((row) => ({
-    name: row.querySelector('[data-f="name"]').value.trim(),
-    duties: row.querySelector('[data-f="duties"]').value.trim(),
-    requirements: row.querySelector('[data-f="requirements"]').value.trim() || null,
-    capacity: Number(row.querySelector('[data-f="capacity"]').value),
-    hours: Number(row.querySelector('[data-f="hours"]').value)
+    name: String(row.querySelector('[data-f="name"]')?.value ?? '').trim(),
+    duties: String(row.querySelector('[data-f="duties"]')?.value ?? '').trim(),
+    requirements: String(row.querySelector('[data-f="requirements"]')?.value ?? '').trim() || null,
+    capacity: Number(row.querySelector('[data-f="capacity"]')?.value ?? 0),
+    hours: Number(row.querySelector('[data-f="hours"]')?.value ?? 0)
   }));
   return {
-    title: root.querySelector('#title').value.trim(),
-    category: root.querySelector('#category')?.value || null,
-    guide_teacher_id: Number(root.querySelector('#guide_teacher_id')?.value) || null,
-    reviewer_id: Number(root.querySelector('#reviewer')?.value) || null,
-    contact_phone: root.querySelector('#contact_phone').value.trim(),
-    place: root.querySelector('#place').value.trim(),
-    place_note: root.querySelector('#place_note').value.trim() || null,
-    start_at: root.querySelector('#start_at').value,
-    end_at: root.querySelector('#end_at').value,
-    participant_capacity: Number(root.querySelector('#participant_capacity').value),
-    background: root.querySelector('#background').value.trim(),
-    content: root.querySelector('#content').value.trim(),
-    process: root.querySelector('#process').value.trim(),
-    safety: root.querySelector('#safety').value.trim() || null,
+    title: text('#title'),
+    category: value('#category') || null,
+    guide_teacher_id: Number(value('#guide_teacher_id')) || null,
+    reviewer_id: Number(value('#reviewer')) || null,
+    contact_phone: text('#contact_phone'),
+    place: text('#place'),
+    place_note: text('#place_note') || null,
+    start_at: value('#start_at'),
+    end_at: value('#end_at'),
+    participant_capacity: Number(value('#participant_capacity')),
+    // 兼容旧草稿：这些字段已不在当前申请页面中，缺失时保存为空。
+    background: text('#background'),
+    content: text('#content'),
+    process: text('#process'),
+    safety: text('#safety') || null,
     posts
   };
 }
@@ -1158,7 +1161,7 @@ async function renderApplyForm(message = '', isError = false) {
     ${notice(message, isError ? 'error' : '')}
     ${backLink('#/my/applications', '我的申请')}
     <h1>申请活动</h1>
-    <p class="muted">审核通过后你会成为该活动的负责人。${isReviewExempt(state.user) ? '本账号提交后免审核，可直接进入发布流程。' : isTeachingStaff(state.user) ? '教师申报由学工审核，通过后才能发布。' : '方案先经一级审核、再经学工审核，通过后才能发布。'}</p>
+    <p class="muted">审核通过后你会成为该活动的负责人。${isReviewExempt(state.user) ? '本账号提交后免审核，可直接进入发布流程。' : isTeachingStaff(state.user) ? '教师申请由学工审核，通过后才能发布。' : '方案先经一级审核、再经学工审核，通过后才能发布。'}</p>
     ${draft?.payload ? `<div class="notice">已恢复 ${shortTime(draft.updatedAt)} 保存的草稿。如果要重新填写，点下面的「清除草稿」。</div>` : ''}
     ${draft?.payload ? '<p><button class="ghost tiny" id="clear-draft">清除草稿</button></p>' : ''}
     ${planFormHtml(draft?.payload ?? {}, { reviewers, teachers, showReviewer: !isTeachingStaff(state.user) })}`, 'applications');
