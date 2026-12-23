@@ -39,10 +39,16 @@ export function enrollmentDeadline(db, act) {
   return startMs - hours * HOUR;
 }
 
+export function effectiveEnrollmentDeadline(db, act) {
+  const configured = enrollmentDeadline(db, act);
+  const end = parseSchoolTime(act.end_at, schoolOffset(db));
+  return Number.isFinite(end) ? Math.min(configured ?? end, end) : configured;
+}
+
 function assertOpenForEnroll(db, act) {
   ensure(act.status === 'published', `活动当前状态是「${act.status}」，不能报名`, 409, 'NOT_OPEN');
-  const deadline = enrollmentDeadline(db, act);
-  if (deadline !== null && Date.now() > deadline) {
+  const deadline = effectiveEnrollmentDeadline(db, act);
+  if (deadline !== null && Date.now() >= deadline) {
     ensure(false, `报名已于 ${formatSchoolTime(new Date(deadline).toISOString(), schoolOffset(db))} 截止`, 409, 'ENROLL_CLOSED');
   }
 }

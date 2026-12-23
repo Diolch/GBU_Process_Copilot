@@ -162,7 +162,6 @@ function layout(inner, active) {
   const u = state.user;
   const items = navItems(u);
   return `
-    <div id="toast-holder" aria-live="polite"></div>
     <div class="topbar"><div class="wrap">
       <span class="brand">劳动时平台</span>
       <span class="userbox"><span class="muted tiny">${esc(u.name)}</span>
@@ -178,30 +177,15 @@ function layout(inner, active) {
     <div class="wrap">${inner}</div>`;
 }
 
-const notice = (msg, kind = '') => (msg ? `<div class="notice ${kind}">${esc(msg)}</div>` : '');
+const notice = (msg, kind = '') => (msg
+  ? `<div class="system-popup ${kind}" role="alert"><span>${esc(msg)}</span><button type="button" class="system-popup-close" aria-label="关闭">×</button></div>`
+  : '');
 
 const backLink = (href, label) => `<p class="crumbs"><a href="${href}">← 返回${label}</a></p>`;
 
-/**
- * 顶部浮出的操作结果提示，几秒后自动消失。
- * 用于「重置成功」这类需要明确、醒目反馈的动作——不能只靠页面顶部一条 notice，
- * 否则用户点完按钮看不出到底成没成。
- */
-let toastTimer = null;
 function toast(msg, kind = 'ok') {
-  const holder = document.getElementById('toast-holder');
-  if (!holder) return;
-  const el = document.createElement('div');
-  el.className = `toast ${kind}`;
-  el.textContent = msg;
-  holder.appendChild(el);
-  // 请求下一帧再挂载 class，让「滑入」过渡能生效
-  requestAnimationFrame(() => el.classList.add('show'));
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    el.classList.remove('show');
-    el.addEventListener('transitionend', () => el.remove(), { once: true });
-  }, 3200);
+  app.querySelector('.system-popup')?.remove();
+  app.insertAdjacentHTML('beforeend', notice(msg, kind));
 }
 
 /**
@@ -454,26 +438,56 @@ async function readTableFile(file) {
 }
 
 // ── 活动列表 ────────────────────────────────────────────────────────────
+let recruitmentTimer;
 async function renderActivities() {
   const { items } = await api('/api/activities');
   const body = items.length === 0
-    ? '<div class="empty">目前没有正在招募的活动。</div>'
+    ? '<div class="empty">目前没有可见的活动。</div>'
     : items.map((a) => `
-      <div class="card">
+      <div class="card" data-recruitment-end="${esc(a.endAt)}" data-recruitment-until="${esc(a.recruitmentUntil)}">
         <div class="spread">
           <h3><a href="#/activities/${a.activityId}">${esc(a.title)}</a></h3>
-          <span class="badge">参与者余 ${a.participant.remaining}</span>
+          <span data-recruitment-status class="badge ${a.recruitmentStopped ? 'warn' : 'ok'}">${esc(a.recruitmentStatus)}</span>
         </div>
         <div class="muted">${esc(a.timeText ?? `${a.startText} – ${a.endText}`)}</div>
         <div class="muted">${esc(a.place)}${a.placeNote ? `（${esc(a.placeNote)}）` : ''}</div>
-        <div class="tiny ${a.enrollClosed ? 'muted' : ''}">${a.enrollClosed ? '报名已截止' : `报名截止 ${esc(a.enrollDeadlineText)}`}</div>
+        <div class="tiny" data-recruitment-countdown ${a.recruitmentStopped ? 'hidden' : ''}>${a.recruitmentStopped ? '' : `剩余 ${esc(a.recruitmentRemainingMinutes)} 分钟`}</div>
         <div class="row" style="margin-top:8px">
-          <span class="badge">参与者 ${a.participant.admitted}/${a.participant.capacity}</span>
-          <span class="badge">工作人员 ${a.worker.admitted}/${a.worker.capacity}</span>
+          <span class="badge">参与者 ${a.participant.admitted}/${a.participant.capacity} · 余 ${a.participant.remaining}</span>
+          <span class="badge">工作人员 ${a.worker.admitted}/${a.worker.capacity} · 余 ${a.worker.remaining}</span>
         </div>
       </div>`).join('');
-  app.innerHTML = layout(`<h1>正在招募的活动</h1>${body}`, 'activities');
+  app.innerHTML = layout(`<h1>活动招募</h1><div id="recruitment-list">${body}</div>`, 'activities');
   bindLogout();
+  clearTimeout(recruitmentTimer);
+  const list = document.getElementById('recruitment-list');
+  const update = () => {
+    if (!list.isConnected) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const card of list.querySelectorAll('[data-recruitment-end]')) {
+      const end = Date.parse(card.dataset.recruitmentEnd);
+      if (end <= now) { card.remove(); continue; }
+      if (Number.isFinite(end)) next = Math.min(next, end - now);
+      const countdown = card.querySelector('[data-recruitment-countdown]');
+      if (countdown.hidden) continue;
+      const until = Date.parse(card.dataset.recruitmentUntil);
+      if (!Number.isFinite(until)) { countdown.hidden = true; continue; }
+      const left = until - now;
+      if (left <= 0) {
+        const status = card.querySelector('[data-recruitment-status]');
+        status.textContent = '停止招募';
+        status.classList.replace('ok', 'warn');
+        countdown.hidden = true;
+      } else {
+        countdown.textContent = `剩余 ${Math.ceil(left / 60000)} 分钟`;
+        next = Math.min(next, left % 60000 || 60000);
+      }
+    }
+    if (!list.firstElementChild) list.innerHTML = '<div class="empty">目前没有可见的活动。</div>';
+    if (Number.isFinite(next)) recruitmentTimer = setTimeout(update, Math.min(next, 60000));
+  };
+  update();
 }
 
 // ── 流程步骤（活动详情与方案审阅共用） ──────────────────────────────────
@@ -513,6 +527,8 @@ async function renderActivityDetail(id, message = '', isError = false) {
   let actionBlock = '';
   if (!isStudent(state.user)) {
     actionBlock = `<div class="notice">本活动不向你开放报名。</div>`;
+  } else if (item.enrollClosed) {
+    actionBlock = `<div class="notice">报名已于 ${esc(item.enrollDeadlineText)} 截止。如果已经报名，可以在「我的报名」查看状态。</div>`;
   } else if (item.myEnrollments?.some(e => ['pending', 'admitted', 'waitlisted'].includes(e.status))) {
     const mineText = item.myEnrollments.filter(e => e.status === 'admitted').map(e => {
       const p = item.posts.find(x => x.postId === e.admittedPostId);
@@ -520,10 +536,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
     }).join('、');
     actionBlock = `
       <div class="notice">你已报名${mineText ? `：${mineText}` : ''}。点击其他岗位仍可继续报名，工作人员最多两个岗位；参与者与工作人员不能同时报名。</div>`;
-  } else if (item.enrollClosed) {
-    actionBlock = `<div class="notice">报名已于 ${esc(item.enrollDeadlineText)} 截止。如果已经报名，可以在「我的报名」查看状态。</div>`;
   } else {
-    const options = item.posts.map((p) => `<option value="${p.postId}">${esc(p.name)}（余 ${p.remaining}）</option>`).join('');
     actionBlock = `
       <h2>报名</h2>
       <div class="card">
@@ -579,7 +592,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
           <td>${esc(p.duties ?? '—')}<div class="tiny muted">能力要求：${p.requirements ? esc(p.requirements) : '不限'}</div></td>
           <td>${hoursText(p.presetMinutes ?? p.preset_minutes)}</td>
           <td>${p.remaining}/${p.capacity}</td>
-          <td>${enrolled ? '<span class="badge ok">已报名</span>' : p.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'participant' && e.status === 'admitted') ? `<button class="post-apply" data-post-id="${p.postId}">报名</button>` : '<span class="muted">不可报名</span>'}</td>
+          <td>${enrolled ? '<span class="badge ok">已报名</span>' : isStudent(state.user) && !item.enrollClosed && p.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'participant' && e.status === 'admitted') ? `<button class="post-apply" data-post-id="${p.postId}">报名</button>` : '<span class="muted">不可报名</span>'}</td>
         </tr>`;
       }).join('') : '<tr><td colspan="5" class="muted">未设置岗位</td></tr>'}</tbody>
     </table>
@@ -3020,6 +3033,10 @@ async function boot() {
   }
   state.loading = false;
   window.addEventListener('hashchange', render);
+  document.addEventListener('click', (event) => {
+    const close = event.target.closest('.system-popup-close');
+    if (close) close.closest('.system-popup')?.remove();
+  });
   render();
 }
 

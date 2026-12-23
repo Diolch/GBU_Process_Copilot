@@ -17,7 +17,7 @@ import { summary as hoursSummary, ledgerOf } from './hours.mjs';
 import { hasRole, isTeacher } from './applications.mjs';
 import {
   applyWorker, applyParticipant, postStats, activityStats, listMine as listMyEnrollments,
-  enrollmentDeadline, listEnrollments, setEligibility, generatePreview, confirmPreview,
+  effectiveEnrollmentDeadline, listEnrollments, setEligibility, generatePreview, confirmPreview,
   inputDigest
 } from './recruitment.mjs';
 import {
@@ -36,42 +36,50 @@ function offsetOf(db) {
   return typeof v === 'string' && v ? v : DEFAULT_TZ_OFFSET;
 }
 
-/** 公开活动列表：只列已发布的，附带两类名额的剩余数。 */
+/** Published activities that have not ended, latest start first. */
 export function listPublic(db) {
   const offset = offsetOf(db);
+  const at = nowIso();
+  const now = Date.parse(at);
   const rows = db.all(
-    `SELECT a.id, a.title, a.place, a.place_note, a.start_at, a.end_at,
-            a.participant_capacity, a.status, a.category_code,
-            (SELECT COUNT(*) FROM enrollments e
-              WHERE e.activity_id = a.id AND e.kind = 'participant' AND e.status = 'admitted') AS participant_admitted,
-            (SELECT COALESCE(SUM(p.capacity), 0) FROM posts p WHERE p.activity_id = a.id) AS worker_capacity,
-            (SELECT COUNT(*) FROM enrollments e
-              WHERE e.activity_id = a.id AND e.kind = 'worker' AND e.status = 'admitted') AS worker_admitted
-       FROM activities a
-      WHERE a.status = 'published'
-      ORDER BY a.start_at ASC`
+    `SELECT id, title, place, place_note, start_at, end_at, category_code
+       FROM activities WHERE status = 'published' AND end_at > ?
+      ORDER BY start_at DESC, id DESC`,
+    at
   );
-  return rows.map((r) => ({
-    activityId: r.id,
-    title: r.title,
-    place: r.place,
-    placeNote: r.place_note,
-    startText: formatSchoolTime(r.start_at, offset),
-    endText: formatSchoolTime(r.end_at, offset),
-    timeText: formatSchoolRange(r.start_at, r.end_at, offset),
-    categoryCode: r.category_code,
-    ...enrollInfo(db, r.start_at, offset),
-    participant: {
-      capacity: r.participant_capacity,
-      admitted: r.participant_admitted,
-      remaining: Math.max(0, (r.participant_capacity ?? 0) - r.participant_admitted)
-    },
-    worker: {
-      capacity: r.worker_capacity,
-      admitted: r.worker_admitted,
-      remaining: Math.max(0, r.worker_capacity - r.worker_admitted)
-    }
-  }));
+  return rows.map((r) => {
+    const stats = activityStats(db, r.id, at);
+    const participantRemaining = Math.max(0, stats.participantRemaining);
+    const workerRemaining = stats.posts.reduce((n, p) => n + Math.max(0, p.remaining), 0);
+    const deadline = effectiveEnrollmentDeadline(db, r);
+    const stopped = (participantRemaining === 0 && workerRemaining === 0) || (deadline !== null && now >= deadline);
+    return {
+      activityId: r.id,
+      title: r.title,
+      place: r.place,
+      placeNote: r.place_note,
+      startText: formatSchoolTime(r.start_at, offset),
+      endText: formatSchoolTime(r.end_at, offset),
+      endAt: r.end_at,
+      timeText: formatSchoolRange(r.start_at, r.end_at, offset),
+      categoryCode: r.category_code,
+      ...enrollInfo(db, r.start_at, offset, r.end_at, now),
+      recruitmentStopped: stopped,
+      recruitmentStatus: stopped ? '停止招募' : '正在招募',
+      recruitmentUntil: deadline === null ? null : new Date(deadline).toISOString(),
+      recruitmentRemainingMinutes: stopped || deadline === null ? null : Math.ceil((deadline - now) / 60000),
+      participant: {
+        capacity: stats.participantCapacity,
+        admitted: stats.participantAdmitted,
+        remaining: participantRemaining
+      },
+      worker: {
+        capacity: stats.posts.reduce((n, p) => n + p.capacity, 0),
+        admitted: stats.workerSeats,
+        remaining: workerRemaining
+      }
+    };
+  });
 }
 
 /**
@@ -79,9 +87,9 @@ export function listPublic(db) {
  * 截止时点来自规则表 enrollment.close_hours_before_start，不是写死的数字；
  * 必须显示给学生看——否则「为什么报不了名」只能靠猜。
  */
-function enrollInfo(db, startAt, offset) {
+function enrollInfo(db, startAt, offset, endAt, now = Date.now()) {
   const hours = db.rule('enrollment.close_hours_before_start');
-  const deadline = enrollmentDeadline(db, { start_at: startAt });
+  const deadline = effectiveEnrollmentDeadline(db, { start_at: startAt, end_at: endAt });
   if (deadline === null) {
     return {
       enrollDeadlineText: '不设报名截止（按活动开始时间为准）',
@@ -92,7 +100,7 @@ function enrollInfo(db, startAt, offset) {
   return {
     enrollDeadlineText: formatSchoolTime(new Date(deadline).toISOString(), offset),
     enrollDeadlineHours: Number.isInteger(hours) ? hours : null,
-    enrollClosed: Date.now() >= deadline
+    enrollClosed: now >= deadline
   };
 }
 
@@ -128,7 +136,7 @@ export function publicActivity(db, activityId, user) {
   const stats = activityStats(db, activityId);
   const result = {
     ...view,
-    ...enrollInfo(db, view.startAt, offsetOf(db)),
+    ...enrollInfo(db, view.startAt, offsetOf(db), view.endAt),
     timeText: formatSchoolRange(view.startAt, view.endAt, offsetOf(db)),
     processSteps: splitProcess(view.process),
     participant: {
