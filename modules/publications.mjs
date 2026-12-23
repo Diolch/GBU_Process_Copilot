@@ -218,12 +218,7 @@ export function setGroupLink(db, actor, input) {
 function validatePublishable(db, payload, offset) {
   ensure(typeof payload.place === 'string' && payload.place.trim(), '活动场地未填写，不能发布');
 
-  // 场地格式：学校还没定，所以格式规则未确认时不校验，只校验非空。
-  const pattern = db.rule('place.code_pattern');
-  if (typeof pattern === 'string' && pattern) {
-    ensure(new RegExp(pattern).test(payload.place.trim()),
-      `场地编号「${payload.place.trim()}」不符合学校规定的格式`, 400, 'PLACE_FORMAT');
-  }
+  // 场地只要求填写内容，不限制编号或地点格式，兼容校内外场地。
 
   const startUtc = toUtcIso(payload.start_at, offset);
   const endUtc = toUtcIso(payload.end_at, offset);
@@ -511,10 +506,6 @@ export function adjustSchedule(db, actor, input) {
     ensure(parseSchoolTime(nextEnd) > parseSchoolTime(nextStart), '结束时间必须晚于开始时间');
     ensure(parseSchoolTime(nextStart) > Date.now(), '活动开始时间已过，不能再调整');
 
-    const pattern = db.rule('place.code_pattern');
-    if (typeof pattern === 'string' && pattern) {
-      ensure(new RegExp(pattern).test(nextPlace), `场地编号「${nextPlace}」不符合学校规定的格式`, 400, 'PLACE_FORMAT');
-    }
 
     const placeKey = normalizePlace(nextPlace);
     const conflicts = findPlaceConflicts(db, { placeKey, startUtc: nextStart, endUtc: nextEnd, excludeActivityId: activityId }, offset);

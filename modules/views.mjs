@@ -29,7 +29,7 @@ import {
   formatSchoolTime, formatSchoolRange, parseSchoolTime, toSchoolInput, DEFAULT_TZ_OFFSET
 } from './school-time.mjs';
 import { splitProcess, processHints } from './text-steps.mjs';
-import { savePlanFile, validatePlanFile } from './application-files.mjs';
+import { savePlanFile, validatePlanFile, withPoster, posterVersionRow, publicPosterRow } from './application-files.mjs';
 
 function offsetOf(db) {
   const v = db.rule('school.timezone_offset');
@@ -55,6 +55,7 @@ export function listPublic(db) {
     const stopped = (participantRemaining === 0 && workerRemaining === 0) || (deadline !== null && now >= deadline);
     return {
       activityId: r.id,
+      posterUrl: publicPosterRow(db, r.id, at) ? `/api/activities/${r.id}/poster` : null,
       title: r.title,
       place: r.place,
       placeNote: r.place_note,
@@ -108,6 +109,7 @@ function enrollInfo(db, startAt, offset, endAt, now = Date.now()) {
 export function publicActivity(db, activityId, user) {
   const view = publicView(db, activityId);
   if (!view) return null;
+  view.posterUrl = publicPosterRow(db, activityId) ? `/api/activities/${activityId}/poster` : null;
 
   // 岗位直接从库里取，不再拿公开快照去「按 id 合并」——
   // 快照里没有 id（公开白名单本来就不该暴露内部编号），合并结果就是一堆没有 postId 的行，
@@ -320,13 +322,14 @@ export function submitPlan(db, user, body) {
 
   const planFile = body?.planFile ?? null;
   validatePlanFile(planFile);
-  const result = submitApplication(db, user, {
+  const result = withPoster(db, body?.uploadRoot, body?.posterFile, (onVersion) => submitApplication(db, user, {
+    onVersion,
     title: payload.title,
     categoryCode: body?.categoryCode ?? payload.category ?? null,
     payload,
     reviewerId,
     requestKey: body?.requestKey ?? null
-  });
+  }));
 
   if (planFile) savePlanFile(db, body?.uploadRoot, {
     applicationId: result.applicationId, versionId: result.versionId, userId: user.id, file: planFile
@@ -445,6 +448,7 @@ export function applicationDetail(db, user, applicationId) {
     version: app.version,                    // 乐观锁用的行版本
     planVersion: shown?.version ?? null,     // 方案版本号
     planVersionId: shown?.id ?? null,
+    posterUrl: posterVersionRow(db, shown?.id) ? `/api/applications/${applicationId}/poster` : null,
     planSubmittedAt: shown?.submitted_at ?? null,
     planAttachment: planAttachment ? {
       id: planAttachment.id, fileName: planAttachment.file_name, mime: planAttachment.mime,
@@ -455,7 +459,7 @@ export function applicationDetail(db, user, applicationId) {
     canAct,
     pendingStage: pending?.stage ?? null,
     canWithdraw: isOwner && ['first', 'office', 'returned_first', 'returned_office'].includes(app.current_stage),
-    canResubmit: isOwner && ['returned_first', 'returned_office'].includes(app.current_stage),
+    canResubmit: isOwner && ['returned_first', 'returned_office', 'withdrawn'].includes(app.current_stage),
     canRevision: isOwner && ['approved', 'published'].includes(app.current_stage),
     canRestore: isOwner && app.current_stage === 'withdrawn' && !!app.previous_stage,
     previousStageLabel: app.previous_stage ? (STAGE_LABEL[app.previous_stage] ?? app.previous_stage) : null,
@@ -505,7 +509,7 @@ export function restorePlan(db, user, { applicationId, expectedVersion }) {
 }
 
 /**
- * 补正重提：把被打回的申请改完再交。
+ * 补正或撤回后重提：把原申请改完再交。
  * 走的是 applications.resubmit（回到被打回那一关），不新建申请——
  * 新建会让审核员丢失上下文，也让人分不清哪份是最终版。
  */
@@ -520,7 +524,8 @@ export function resubmitPlan(db, user, { applicationId, expectedVersion, body })
 
   const planFile = body?.planFile ?? null;
   validatePlanFile(planFile);
-  const r = resubmitApplication(db, user, { applicationId, payload, expectedVersion });
+  const r = withPoster(db, body?.uploadRoot, body?.posterFile, (onVersion) =>
+    resubmitApplication(db, user, { applicationId, payload, expectedVersion, onVersion }));
   if (planFile) savePlanFile(db, body?.uploadRoot, {
     applicationId: r.applicationId, versionId: r.versionId, userId: user.id, file: planFile
   });
@@ -725,7 +730,10 @@ export function submitRevisionPlan(db, user, { applicationId, expectedVersion, b
 
   const planFile = body?.planFile ?? null;
   validatePlanFile(planFile);
-  const r = submitRevision(db, user, { applicationId, payload: clean, expectedVersion });
+  ensure(!locked || body?.posterFile == null, '活动已发布，不能替换海报', 409, 'POSTER_LOCKED');
+  const r = withPoster(db, body?.uploadRoot, body?.posterFile, (onVersion) =>
+    submitRevision(db, user, { applicationId, payload: clean, expectedVersion,
+      onVersion: locked ? (version) => onVersion({ ...version, previousVersionId: cur.version_id }) : onVersion }));
   if (planFile) savePlanFile(db, body?.uploadRoot, {
     applicationId: r.applicationId, versionId: r.versionId, userId: user.id, file: planFile
   });

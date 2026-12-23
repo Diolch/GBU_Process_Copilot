@@ -239,3 +239,23 @@ tr.reset-confirm td {
 }
 .reset-confirm-actions button { padding: 6px 14px; font-size: 13px; }
 button.tiny { padding: 5px 12px; font-size: 12px; }
+
+.recruitment-with-poster {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 16px;
+  align-items: start;
+}
+.recruitment-poster {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+}
+.recruitment-card-content { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .recruitment-with-poster { grid-template-columns: minmax(0, 1fr); }
+  .recruitment-with-poster .recruitment-poster { margin-inline: auto; }
+}

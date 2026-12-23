@@ -129,6 +129,7 @@ export function submitApplication(db, actor, input) {
     }
     db.audit({ actorId: actor.id, action: 'application.submit', targetType: 'application', targetId: applicationId, detail: { reviewerId } });
 
+    input.onVersion?.({ applicationId, versionId, userId: actor.id });
     const result = { applicationId, version: 1, versionId, stage };
     if (requestKey) {
       db.run('INSERT INTO request_keys(key, user_id, endpoint, response, created_at) VALUES(?,?,?,?,?)',
@@ -213,7 +214,7 @@ export function review(db, actor, input) {
   });
 }
 
-/** 打回后重新提交：回到被打回的那一关；此前通过的关卡记录保留。 */
+/** 打回或撤回后编辑重提：回到原审核环节，保留历史记录。 */
 export function resubmit(db, actor, input) {
   const { applicationId, payload, expectedVersion } = input;
   ensure(payload && typeof payload === 'object', '缺少方案内容');
@@ -223,10 +224,12 @@ export function resubmit(db, actor, input) {
     const app = loadApplication(db, applicationId);
     assertOwner(app, actor);
     ensure(app.version === expectedVersion, '申请已被更新，请刷新后重试', 409, 'VERSION_CONFLICT');
-    ensure(['returned_first', 'returned_office'].includes(app.current_stage),
-      '只有被打回的申请可以重新提交', 409, 'INVALID_STAGE');
+    ensure(['returned_first', 'returned_office', 'withdrawn'].includes(app.current_stage),
+      '只有被打回或已撤回的申请可以编辑后重新提交', 409, 'INVALID_STAGE');
 
-    const stage = app.current_stage === 'returned_first' ? 'first' : 'office';
+    const prior = app.current_stage === 'withdrawn' ? app.previous_stage : app.current_stage;
+    const stage = prior === 'returned_first' ? 'first' : prior === 'returned_office' ? 'office' : prior;
+    ensure(['first', 'office'].includes(stage), '找不到原审核环节，请联系管理员', 409, 'INVALID_STAGE');
     const at = nowIso();
     const nextVersion = latestVersionNo(db, applicationId) + 1;
 
@@ -255,10 +258,13 @@ export function resubmit(db, actor, input) {
       applicationId, stage, versionId, reviewerId
     );
 
-    db.run('UPDATE applications SET current_stage = ?, version = version + 1, updated_at = ? WHERE id = ?',
-      stage, at, applicationId);
+    db.run(`UPDATE applications SET title = ?, category_code = ?, current_stage = ?,
+      previous_stage = NULL, version = version + 1, updated_at = ? WHERE id = ?`,
+      payload.title?.trim() || app.title, payload.category ?? app.category_code, stage, at, applicationId);
     db.audit({ actorId: actor.id, action: 'application.resubmit', targetType: 'application', targetId: applicationId, detail: { version: nextVersion, stage } });
 
+    input.onVersion?.({ applicationId, versionId, userId: actor.id,
+      previousVersionId: previousPlanVersionId(db, applicationId, nextVersion) });
     return { applicationId, version: nextVersion, versionId, stage };
   });
 }
@@ -451,8 +457,16 @@ export function submitRevision(db, actor, input) {
       actorId: actor.id, action: 'application.submit_revision', targetType: 'application', targetId: applicationId,
       detail: { version: nextVersion }
     });
-    return { applicationId, version: nextVersion, versionId: Number(ver.lastInsertRowid), stage };
+    const versionId = Number(ver.lastInsertRowid);
+    input.onVersion?.({ applicationId, versionId, userId: actor.id,
+      previousVersionId: previousPlanVersionId(db, applicationId, nextVersion) });
+    return { applicationId, version: nextVersion, versionId, stage };
   });
+}
+
+function previousPlanVersionId(db, applicationId, version) {
+  return db.one('SELECT id FROM application_versions WHERE application_id = ? AND version < ? ORDER BY version DESC LIMIT 1',
+    applicationId, version)?.id;
 }
 
 /** 放弃修改：撤销修改意图，活动恢复到修改前的已发布状态。 */

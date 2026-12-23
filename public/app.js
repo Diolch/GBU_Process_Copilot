@@ -82,7 +82,7 @@ const STAGE_NEXT = {
   returned_first: '被打回，需要按原因补正后重新提交。重提仍由原审核人处理。',
   returned_office: '被学工打回，需要按原因补正后重新提交。',
   terminated: '本次申请已终止，不可再审核或发布。需要重新办请再提交一份。',
-  withdrawn: '你已撤销本次申请。'
+  withdrawn: '申请已撤回。你可以修改原申请并重新提交。'
 };
 
 async function api(path, { method = 'GET', body } = {}) {
@@ -385,6 +385,16 @@ async function readQrFile(root, id) {
   return { name: file.name || '群聊二维码', mime, base64: await fileToBase64(file) };
 }
 
+async function readPosterFile(root) {
+  const file = root.querySelector('#poster-file')?.files?.[0];
+  if (!file) return null;
+  const mime = /\.png$/i.test(file.name) ? 'image/png' : /\.jpe?g$/i.test(file.name) ? 'image/jpeg'
+    : /\.webp$/i.test(file.name) ? 'image/webp' : null;
+  if (!mime) throw new Error('海报仅支持 JPG、PNG 或 WEBP 图片');
+  if (!file.size || file.size > 5 * 1024 * 1024) throw new Error('海报不可为空，且不能超过 5MB');
+  return { name: file.name, mime, base64: await fileToBase64(file) };
+}
+
 async function readPlanFile(root) {
   const file = root.querySelector('#plan-file')?.files?.[0];
   if (!file) return null;
@@ -444,7 +454,8 @@ async function renderActivities() {
   const body = items.length === 0
     ? '<div class="empty">目前没有可见的活动。</div>'
     : items.map((a) => `
-      <div class="card" data-recruitment-end="${esc(a.endAt)}" data-recruitment-until="${esc(a.recruitmentUntil)}">
+      <div class="card${a.posterUrl ? ' recruitment-with-poster' : ''}" data-recruitment-end="${esc(a.endAt)}" data-recruitment-until="${esc(a.recruitmentUntil)}">
+        ${a.posterUrl ? `<img class="recruitment-poster" src="${esc(a.posterUrl)}" alt="${esc(a.title)}海报" loading="lazy"><div class="recruitment-card-content">` : ''}
         <div class="spread">
           <h3><a href="#/activities/${a.activityId}">${esc(a.title)}</a></h3>
           <span data-recruitment-status class="badge ${a.recruitmentStopped ? 'warn' : 'ok'}">${esc(a.recruitmentStatus)}</span>
@@ -456,6 +467,7 @@ async function renderActivities() {
           <span class="badge">参与者 ${a.participant.admitted}/${a.participant.capacity} · 余 ${a.participant.remaining}</span>
           <span class="badge">工作人员 ${a.worker.admitted}/${a.worker.capacity} · 余 ${a.worker.remaining}</span>
         </div>
+        ${a.posterUrl ? `<p><a href="#/activities/${a.activityId}" class="button ghost" data-recruitment-link>${a.recruitmentStopped ? '查看活动' : '查看报名'}</a></p></div>` : ''}
       </div>`).join('');
   app.innerHTML = layout(`<h1>活动招募</h1><div id="recruitment-list">${body}</div>`, 'activities');
   bindLogout();
@@ -479,6 +491,8 @@ async function renderActivities() {
         status.textContent = '停止招募';
         status.classList.replace('ok', 'warn');
         countdown.hidden = true;
+        const link = card.querySelector('[data-recruitment-link]');
+        if (link) link.textContent = '查看活动';
       } else {
         countdown.textContent = `剩余 ${Math.ceil(left / 60000)} 分钟`;
         next = Math.min(next, left % 60000 || 60000);
@@ -549,6 +563,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
     ${notice(message, isError ? 'error' : '')}
     ${backLink('#/activities', '活动列表')}
     <h1>${esc(item.title)}</h1>
+    ${item.posterUrl ? `<div class="card"><img class="recruitment-poster" src="${esc(item.posterUrl)}" alt="活动海报"></div>` : ''}
     <div class="card">
       <div><strong>${esc(item.timeText ?? `${item.startText} – ${item.endText}`)}</strong></div>
       <div>场地：${esc(item.place)}${item.placeNote ? ` <span class="muted">（${esc(item.placeNote)}）</span>` : ''}</div>
@@ -964,7 +979,7 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
 
       <label for="place">活动地址</label>
       <input id="place" maxlength="40" value="${esc(p.place ?? '')}">
-      <div class="hint">填场地编号，如 B205；校外场地写具体地点。</div>
+      <div class="hint">可填写场地名称、编号或具体地址，不限制格式。</div>
 
       <label for="place_note">场地说明（选填）</label>
       <input id="place_note" maxlength="120" placeholder="例如：东门进，三楼左转" value="${esc(p.place_note ?? '')}">
@@ -979,6 +994,10 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
       <label for="contact_phone">联系电话</label>
       <input id="contact_phone" maxlength="20" value="${esc(p.contact_phone ?? '')}">
       <div class="hint">只给审核人员看，不会展示给学生。</div>
+
+      <label for="poster-file">活动海报（选填）</label>
+      <input id="poster-file" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+      <div class="hint">JPG、PNG 或 WEBP，不超过 5MB；发布后在「活动招募」展示。补正或修改时，不选新图则保留原海报。</div>
 
       <label for="guide_teacher_id">指导老师（必填）</label>
       <input id="guide-search" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索指导老师">
@@ -1204,7 +1223,7 @@ async function renderApplyForm(message = '', isError = false) {
     btn.disabled = true;
     try {
       const payload = readPlanForm(form);
-      await api('/api/applications', { method: 'POST', body: { payload, reviewerId, planFile: await readPlanFile(form) } });
+      await api('/api/applications', { method: 'POST', body: { payload, reviewerId, planFile: await readPlanFile(form), posterFile: await readPosterFile(form) } });
       location.hash = '#/my/applications';
       await renderMyApplications(isReviewExempt(state.user) ? '方案已提交，免审待发布。' : '申请已提交，等待审核。');
     } catch (err) {
@@ -1304,9 +1323,9 @@ async function renderApplicationDetail(id, message = '', isError = false) {
       btns.push(`<a href="#/my/applications/${id}/revision"><button>编辑修改稿</button></a>`);
       btns.push(`<button class="ghost" id="cancel-revision">放弃修改</button>`);
     }
-    if (item.canResubmit) btns.push(`<a href="#/my/applications/${id}/edit"><button>补正并重新提交</button></a>`);
+    if (item.canResubmit) btns.push(`<a href="#/my/applications/${id}/edit"><button>${item.stage === 'withdrawn' ? '修改并重新提交' : '补正并重新提交'}</button></a>`);
     if (item.canWithdraw) btns.push(`<button class="danger" id="withdraw">撤回申请</button>`);
-    if (item.canRestore) btns.push(`<button id="restore">恢复申请</button>`);
+    if (item.canRestore) btns.push(`<button class="ghost" id="restore">不修改，直接恢复</button>`);
     if (btns.length) {
       ownerBlock = `
         <h2>你可以做什么</h2>
@@ -1354,6 +1373,7 @@ async function renderApplicationDetail(id, message = '', isError = false) {
         </div>` : ''}
     </div>
 
+    ${item.posterUrl ? `<div class="card"><strong>活动海报</strong><img class="recruitment-poster" src="${esc(item.posterUrl)}" alt="活动海报" loading="lazy"></div>` : ''}
     ${item.planAttachment ? `<div class="card" style="margin-top:12px"><strong>活动申请方案附件</strong><div class="tiny muted">${esc(item.planAttachment.fileName)} · ${(Number(item.planAttachment.size) / 1024).toFixed(0)} KB</div><p style="margin:8px 0 0"><a href="/api/applications/${id}/plan-file" download>下载当前版本方案</a></p></div>` : ''}
 
     <h2>申请人与沟通</h2>
@@ -1403,8 +1423,7 @@ async function renderApplicationDetail(id, message = '', isError = false) {
           method: 'POST',
           body: { expectedVersion: item.version }
         });
-        location.hash = '#/my/applications';
-        await renderMyApplications('申请已撤回。');
+        await renderApplicationDetail(id, '申请已撤回，可以修改原申请。');
       } catch (err) {
         await renderApplicationDetail(id, err.message, true);
       }
@@ -1537,9 +1556,9 @@ async function renderResubmitForm(id, message = '', isError = false) {
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
     ${backLink(`#/my/applications/${id}`, '申请详情')}
-    <h1>补正：${esc(item.title)}</h1>
+    <h1>${item.stage === 'withdrawn' ? '修改申请' : '补正'}：${esc(item.title)}</h1>
     ${lastReason ? `<div class="notice error">审核意见：${esc(lastReason)}</div>` : ''}
-    <p class="muted">改完提交后，仍回到被打回的那一关，由原审核人继续处理。</p>
+    <p class="muted">${item.stage === 'withdrawn' ? '修改后提交仍沿用原申请，不会新建申请；系统将回到撤回前的审核环节。' : '改完提交后，仍回到被打回的那一关，由原审核人继续处理。'}</p>
     ${draftUsable ? `<div class="notice">已恢复 ${shortTime(draft.updatedAt)} 保存的修改草稿（晚于当前方案版本）。</div>` : ''}
     ${draftIgnored ? `<div class="notice">发现 ${shortTime(draft.updatedAt)} 的旧草稿，早于当前方案版本，已忽略，按当前方案打开。</div>` : ''}
     ${planFormHtml(draftUsable ? draft.payload : (item.payload ?? {}), { teachers: (await api('/api/staff')).items, showReviewer: false })}`, 'applications');
@@ -1556,7 +1575,7 @@ async function renderResubmitForm(id, message = '', isError = false) {
     try {
       await api(`/api/applications/${id}/resubmit`, {
         method: 'POST',
-        body: { payload: readPlanForm(e.target), expectedVersion: item.version, planFile: await readPlanFile(e.target) }
+        body: { payload: readPlanForm(e.target), expectedVersion: item.version, planFile: await readPlanFile(e.target), posterFile: await readPosterFile(e.target) }
       });
       await api(`/api/drafts/plan?applicationId=${id}`, { method: 'DELETE' }).catch(() => {});
       location.hash = '#/my/applications';
@@ -1682,7 +1701,7 @@ async function renderRevisionForm(id, message = '', isError = false) {
     try {
       await api(`/api/applications/${id}/revision/submit`, {
         method: 'POST',
-        body: { expectedVersion: item.version, payload: readPlanForm(e.target), planFile: await readPlanFile(e.target) }
+        body: { expectedVersion: item.version, payload: readPlanForm(e.target), planFile: await readPlanFile(e.target), posterFile: await readPosterFile(e.target) }
       });
       location.hash = `#/my/applications/${id}`;
       await renderApplicationDetail(id, '修改稿已提交，按申报身份等待审核或免审确认。');

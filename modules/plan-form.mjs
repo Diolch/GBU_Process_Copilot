@@ -38,7 +38,7 @@ export const PLAN_FIELDS = [
   },
   {
     key: 'place', label: '活动场地', type: 'text', required: true, max: 40,
-    help: '填场地编号，如 B205；校外场地写具体地点名称。学校尚未定编号格式，暂不校验格式。'
+    help: '可填写场地名称、编号或具体地址，不限制格式。'
   },
   {
     key: 'place_note', label: '场地说明（选填）', type: 'text', required: false, max: 120,

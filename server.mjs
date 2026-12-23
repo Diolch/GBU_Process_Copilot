@@ -32,7 +32,7 @@ import {
   decideReport, decideReportsBatch, sweepAllEvidence
 } from './modules/reports.mjs';
 import { evidenceFile, MAX_BYTES as MAX_IMAGE_BYTES, MAX_IMAGES } from './modules/evidence.mjs';
-import { planFileForVersion } from './modules/application-files.mjs';
+import { planFileForVersion, posterFilePath, posterVersionRow, publicPosterRow } from './modules/application-files.mjs';
 import { qrFile, saveQrFile } from './modules/group-qr.mjs';
 import { groupLinkFor, setGroupLink } from './modules/publications.mjs';
 import {
@@ -197,6 +197,26 @@ router.get('/api/activities/:id', async (ctx) => {
   return { ok: true, item };
 });
 
+function sendPoster(res, row) {
+  const abs = posterFilePath(UPLOAD_ROOT, row);
+  let buf;
+  if (abs) try { buf = fs.readFileSync(abs); } catch { /* missing file */ }
+  if (!buf) throw new AppError('POSTER_NOT_FOUND', '没有可查看的海报', 404);
+  res.writeHead(200, { 'Content-Type': row.mime, 'Content-Length': buf.length,
+    'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.end(buf);
+}
+
+router.get('/api/activities/:id/poster', async (ctx) => {
+  sendPoster(ctx.res, publicPosterRow(db, Number(ctx.params.id)));
+});
+
+router.get('/api/applications/:id/poster', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const item = applicationDetail(db, ctx.user, Number(ctx.params.id));
+  sendPoster(ctx.res, posterVersionRow(db, item.planVersionId));
+});
+
 router.get('/api/activity-group-qr/:attachmentId', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const attachmentId = Number(ctx.params.attachmentId);
@@ -326,7 +346,7 @@ router.del('/api/drafts/plan', async (ctx) => {
 
 router.post('/api/applications', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  const body = await readJson(ctx.req, { maxBytes: 15 * 1024 * 1024 });
   body.uploadRoot = UPLOAD_ROOT;
   return { ok: true, ...submitPlan(db, ctx.user, body) };
 });
@@ -411,7 +431,7 @@ router.post('/api/applications/:id/revision/start', async (ctx) => {
 
 router.post('/api/applications/:id/revision/submit', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  const body = await readJson(ctx.req, { maxBytes: 15 * 1024 * 1024 });
   body.uploadRoot = UPLOAD_ROOT;
   return { ok: true, ...submitRevisionPlan(db, ctx.user, {
     applicationId: Number(ctx.params.id),
@@ -441,7 +461,7 @@ router.post('/api/applications/:id/restore', async (ctx) => {
 // 补正重提：被打回后改完再交，回到被打回的那一关
 router.post('/api/applications/:id/resubmit', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const body = await readJson(ctx.req, { maxBytes: 8 * 1024 * 1024 });
+  const body = await readJson(ctx.req, { maxBytes: 15 * 1024 * 1024 });
   body.uploadRoot = UPLOAD_ROOT;
   return { ok: true, ...resubmitPlan(db, ctx.user, {
     applicationId: Number(ctx.params.id),

@@ -216,7 +216,12 @@ export function ensureCheckinDemo(db) {
   if (!owner) return { ok: false, reason: '找不到负责人账号 20240004' };
 
   const at = nowIso();
-  clearCheckinDemo(db);
+  try {
+    db.tx(() => clearCheckinDemo(db));
+  } catch (err) {
+    if (err.errcode !== 787) throw err; // SQLITE_CONSTRAINT_FOREIGNKEY
+    return { ok: false, reason: '旧签到演示活动仍有关联记录，已保留，不重建签到窗口' };
+  }
 
   const ckStartUtc = new Date(Date.now() - 40 * 60 * 1000).toISOString();
   const ckEndUtc = new Date(Date.now() + 30 * 60 * 1000).toISOString();
