@@ -156,7 +156,6 @@ export async function renderPlanDocx(payload, meta = {}) {
 
     sectionTitle('四、其他'),
     para(`物资与预算：${dash(payload.materials)}`, { after: 100 }),
-    para(`安全与应急：${dash(payload.safety)}`, { after: 100 }),
     para(`预期成果：${dash(payload.outcomes)}`, { after: 100 }),
 
     new Paragraph({

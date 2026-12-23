@@ -242,6 +242,19 @@ function validatePublishable(db, payload, offset) {
   ensure(Number.isInteger(payload.participant_capacity) && payload.participant_capacity > 0,
     '参与者名额未填写，不能发布');
 
+  const minimumMinutes = db.rule('activity.publish_minimum_lead_minutes');
+  if (Number.isInteger(minimumMinutes) && minimumMinutes >= 0) {
+    const enrollmentHours = db.rule('enrollment.close_hours_before_start');
+    const startMs = parseSchoolTime(startUtc, offset);
+    const deadlineMs = Number.isInteger(enrollmentHours) && enrollmentHours >= 0
+      ? startMs - enrollmentHours * 3600_000
+      : parseSchoolTime(endUtc, offset);
+    const remainingMinutes = (deadlineMs - Date.now()) / 60_000;
+    ensure(remainingMinutes >= minimumMinutes,
+      `距离报名截止仅剩 ${Math.max(0, Math.floor(remainingMinutes))} 分钟，少于发布所需的最短提前量 ${minimumMinutes} 分钟，暂不能发布`,
+      409, 'PUBLISH_TOO_LATE');
+  }
+
   return { startUtc, endUtc, posts };
 }
 

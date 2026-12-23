@@ -111,7 +111,6 @@ ${rows.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></
 
 <h2>四、其他</h2>
 <p class="field"><b>物资与预算：</b>${escapeHtml(dash(payload.materials))}</p>
-<p class="field"><b>安全与应急：</b>${escapeHtml(dash(payload.safety))}</p>
 <p class="field"><b>预期成果：</b>${escapeHtml(dash(payload.outcomes))}</p>
 
 <footer>

@@ -36,6 +36,13 @@ export const DEFAULT_RULES = [
     note: '给负责人生成两轮录取名单留出时间；改这一项即可调整截止时点，不改代码'
   },
   {
+    key: 'activity.publish_minimum_lead_minutes',
+    value: 30,
+    status: 'product_default',
+    source: '博士 2026-12-23：活动发布时，报名截止前至少保留 30 分钟',
+    note: '从发布时刻到有效报名截止时刻至少保留这么多分钟；不自动改期，也不改变报名截止规则'
+  },
+  {
     key: 'activity.revise_deadline_hours',
     value: 24,
     status: 'product_default',

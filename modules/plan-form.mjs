@@ -62,11 +62,6 @@ export const PLAN_FIELDS = [
     help: '需要买什么、大概多少钱、谁出。必填与否学校未定，暂时可以不填。'
   },
   {
-    key: 'safety', label: '安全与应急', type: 'textarea', required: false, max: 600,
-    ruleKey: 'plan.required.safety',
-    help: '可能出现什么意外、怎么处理、找谁。建议填，目前不强制。'
-  },
-  {
     key: 'outcomes', label: '预期成果', type: 'textarea', required: false, max: 600,
     ruleKey: 'plan.required.outcomes',
     help: '办完能留下什么，例如整理出的资料、修缮的场地、形成的记录。'
@@ -253,8 +248,6 @@ export function renderPlanDocument(payload, meta = {}) {
   lines.push('## 四、其他');
   lines.push('');
   lines.push(`**物资与预算**：${dash(payload.materials)}`);
-  lines.push('');
-  lines.push(`**安全与应急**：${dash(payload.safety)}`);
   lines.push('');
   lines.push(`**预期成果**：${dash(payload.outcomes)}`);
   lines.push('');

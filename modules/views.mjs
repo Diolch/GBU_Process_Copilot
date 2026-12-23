@@ -306,10 +306,8 @@ export function submitPlan(db, user, body) {
   const unitHours = db.rule('labor_time.unit_hours') ?? 0.5;
   const requiredOverrides = {
     'plan.required.materials': db.rule('plan.required.materials') === true,
-    'plan.required.safety': db.rule('plan.required.safety') === true,
     'plan.required.outcomes': db.rule('plan.required.outcomes') === true
   };
-
   const { errors, warnings, payload } = validatePlanForm(body?.payload ?? {}, { unitHours, requiredOverrides });
   if (errors.length > 0) {
     throw new AppError('PLAN_INVALID', errors.join('；'), 400);
@@ -515,7 +513,6 @@ export function resubmitPlan(db, user, { applicationId, expectedVersion, body })
   const unitHours = db.rule('labor_time.unit_hours') ?? 0.5;
   const requiredOverrides = {
     'plan.required.materials': db.rule('plan.required.materials') === true,
-    'plan.required.safety': db.rule('plan.required.safety') === true,
     'plan.required.outcomes': db.rule('plan.required.outcomes') === true
   };
   const { errors, warnings, payload } = validatePlanForm(body?.payload ?? {}, { unitHours, requiredOverrides });
@@ -721,7 +718,6 @@ export function submitRevisionPlan(db, user, { applicationId, expectedVersion, b
   const unitHours = db.rule('labor_time.unit_hours') ?? 0.5;
   const requiredOverrides = {
     'plan.required.materials': db.rule('plan.required.materials') === true,
-    'plan.required.safety': db.rule('plan.required.safety') === true,
     'plan.required.outcomes': db.rule('plan.required.outcomes') === true
   };
   const { errors, warnings, payload: clean } = validatePlanForm(payload, { unitHours, requiredOverrides });

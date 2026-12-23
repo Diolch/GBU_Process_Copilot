@@ -115,7 +115,6 @@ function navItems(u) {
   if (isAdmin(u)) {
     items.push(['#/admin', '管理台', 'admin']);
     items.push(['#/export', '劳动时导出', 'export']);
-    items.push(['#/activities', '活动浏览', 'activities']);
   } else if (canReviewUser(u)) {
     items.push(['#/reviews', '待我审核', 'reviews']);
     if (u.roles.includes('office')) items.push(['#/export', '劳动时导出', 'export']);
@@ -130,7 +129,8 @@ function navItems(u) {
   if (isTeachingStaff(u) && !items.some(([, , key]) => key === 'applications')) items.push(['#/my/applications', '活动申请', 'applications']);
   // 只有活动负责人才有这一栏（管理员不负责活动，负责的是学生/老师自己）。
   if (u.roles.includes('owner')) items.push(['#/manage', '我的负责', 'manage']);
-  items.push(['#/my/messages', '消息', 'messages']);
+  // 管理员端目前没有可用的消息业务入口；学生、老师和审核员仍保留收件箱。
+  if (!isAdmin(u)) items.push(['#/my/messages', '消息', 'messages']);
   items.push(['#/password', '账号', 'password']);
   return items;
 }
@@ -149,12 +149,12 @@ function routeAllowed(parts, u) {
   if (top === 'reviews') return canReviewUser(u);
   // 异常申报详情：学工也要能看（在「待我审核」里点进去处理），管理员当然能看。
   if (top === 'report') return canReviewUser(u) || isAdmin(u);
-  // 消息是任何登录者都有的收件箱：管理员与审核员也会收到「你审的方案有新版本」这类通知。
-  // 不能跟着下面的 my/* 一起限定为学生，否则导航上看得见、点进去被弹回首页。
-  if (top === 'my' && parts[1] === 'messages') return true;
+  // 非管理员保留收件箱，包括不走下方学生路由分支的教师和审核员。
+  if (top === 'my' && parts[1] === 'messages') return !isAdmin(u);
   if (top === 'apply' || (top === 'my' && parts[1] === 'applications')) return isStudent(u) || isTeachingStaff(u);
   if (top === 'my') return isStudent(u);
   if (top === 'manage') return u.roles.includes('owner');
+  if (top === 'activities') return !isAdmin(u);
   return true;
 }
 
@@ -580,8 +580,6 @@ async function renderActivityDetail(id, message = '', isError = false) {
     <h2>活动流程</h2>
     ${stepsBlock(item.processSteps, [])}
 
-    ${item.safety ? `<h2>安全与应急</h2><p>${esc(item.safety)}</p>` : ''}
-
     <h2>劳动岗位</h2>
     <table>
       <thead><tr><th>岗位</th><th>职责与要求</th><th>劳动时</th><th>剩余/名额</th><th>报名</th></tr></thead>
@@ -991,9 +989,7 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
         <input id="reviewer-search" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索一级审核人">
         <select id="reviewer"><option value="">请选择一级审核人</option>${reviewerOpts}</select>
         <div class="hint">可选择全体老师（包括学工老师），不根据指导老师自动选择审核人。</div>` : ''}
-      <label for="safety">安全与应急（选填）</label>
-      <textarea id="safety" rows="2" maxlength="600">${esc(p.safety ?? '')}</textarea>
-      <div class="hint" style="margin-top:12px">活动申请方案（选填）：<a href="/api/application-plan-template" download>下载方案模板</a>，填写后上传给审核老师查看。</div>
+      <div class="hint" style="margin-top:12px">安全与应急等完整内容请写入活动申请方案附件：<a href="/api/application-plan-template" download>下载方案模板</a>，填写后上传给审核老师查看。</div>
       <input id="plan-file" type="file" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="上传活动申请方案">
 
       <div class="row" style="margin-top:16px">
@@ -1041,7 +1037,6 @@ function readPlanForm(root) {
     background: text('#background'),
     content: text('#content'),
     process: text('#process'),
-    safety: text('#safety') || null,
     posts
   };
 }
@@ -1246,12 +1241,9 @@ function planViewHtml(item) {
       ${item.reviewer ? `<div style="margin-top:8px">${contactBlock(item.reviewer, { label: '一级审核人联系' })}</div>` : ''}
     </div>
 
-    <h2>活动背景与目的</h2><p>${esc(p.background ?? '—')}</p>
     <h2>活动内容与形式</h2><p>${esc(p.content ?? '—')}</p>
     <h2>活动流程</h2>
     ${stepsBlock(item.processSteps, item.processHints)}
-    <h2>安全与应急</h2><p>${esc(p.safety ?? '—')}</p>
-
     <h2>劳动岗位</h2>
     <table>
       <thead><tr><th>岗位</th><th>职责与要求</th><th>人数</th><th>劳动时</th></tr></thead>
@@ -1875,6 +1867,8 @@ async function renderManageDetail(id, message = '', isError = false) {
     return;
   }
 
+  const isOwnerHere = Number(item.ownerId) === Number(state.user?.id);
+
   const postName = new Map(item.posts.map((p) => [p.id, p.name]));
   const people = new Map();
   for (const x of [...item.workers, ...item.participants]) people.set(x.studentId, x);
@@ -2449,7 +2443,36 @@ async function renderAdmin(message = '', isError = false) {
   let rules = [];
   try { ({ items: rules } = await api('/api/admin/rules')); } catch { rules = []; }
 
-  const ruleRow = (r) => {
+  const ruleGroups = [
+    ['报名、活动与场地', /^(enrollment|activity|place)\./],
+    ['签到与签退', /^checkin\./],
+    ['劳动时与学年', /^(labor_time|academic_year|absence)\./],
+    ['活动申请与佐证', /^(plan|evidence)\./],
+    ['账号与学校设置', /^(security|password|school)\./]
+  ];
+  // 管理台只展示有明确日常管理价值、且当前代码确实读取的规则。
+  // 其余规则保留后台兼容，但不在管理员页面造成误导。
+  const adminEditableRuleKeys = new Set([
+    'enrollment.close_hours_before_start',
+    'activity.publish_minimum_lead_minutes',
+    'activity.revise_deadline_hours',
+    'activity.cancel_deadline_hours',
+    'activity.schedule_adjust_limit',
+      'academic_year.start_month',
+    'academic_year.start_day',
+    'checkin.max_window',
+    'security.force_password_change',
+    'password.min_length',
+    'school.timezone_offset'
+  ]);
+  const ruleHints = {
+    'enrollment.close_hours_before_start': '例如填 2，学生可报名到活动开始前 2 小时；只影响之后的报名，不撤销已录取名额。',
+    'activity.publish_minimum_lead_minutes': '发布时到报名截止至少保留这么多分钟；例如填 30，时间不足则不能发布。',
+    'academic_year.start_month': '与起始日共同决定新生成记录的学年归属，不改写已有正式记录。',
+    'academic_year.start_day': '例如起始月填 9、起始日填 1，则每年 9 月 1 日开始新学年。',
+  };
+
+  const ruleRow = (r, editable = true) => {
     const input = r.type === 'boolean'
       ? `<select data-rule-input="${esc(r.key)}" style="max-width:110px">
            <option value="true" ${r.value === true ? 'selected' : ''}>开</option>
@@ -2464,29 +2487,32 @@ async function renderAdmin(message = '', isError = false) {
         <td>
           <strong>${esc(r.label)}</strong>
           ${r.used ? '' : '<span class="badge warn" style="margin-left:6px">未接入</span>'}
-          <div class="tiny muted">${esc(r.hint || '')}</div>
-          ${r.note ? `<div class="tiny muted">${esc(r.note)}</div>` : ''}
+          ${editable && (ruleHints[r.key] || r.hint) ? `<div class="tiny muted">${esc(ruleHints[r.key] || r.hint)}</div>` : ''}
         </td>
-        <td>${input}</td>
+        <td>${editable ? `${input}<div class="tiny muted">默认值：${esc(r.defaultValue == null ? '未设定' : r.type === 'boolean' ? (r.defaultValue ? '开' : '关') : r.defaultValue)}</div>` : `<span class="muted">${esc(r.valueText)}</span>`}</td>
         <td><span class="badge ${statusCls}">${esc(r.statusText)}</span></td>
-        <td>
-          <button class="ghost tiny" data-rule-save="${esc(r.key)}">保存</button>
-          <button class="ghost tiny" data-rule-reset="${esc(r.key)}">恢复默认</button>
-        </td>
+        <td>${editable
+          ? `<button class="ghost tiny" data-rule-save="${esc(r.key)}">保存</button>
+             <button class="ghost tiny" data-rule-reset="${esc(r.key)}">恢复默认</button>`
+          : '<span class="tiny muted">仅供参考</span>'}</td>
       </tr>`;
   };
 
-  const rulesBlock = `
-    <p class="muted">这些是「学校改口只改配置」的那批参数。改完立刻生效，不用重启。
-      标了<strong>未接入</strong>的规则目前没有代码在读，改了不会改变系统行为——列出来是为了不让它假装能改。</p>
-    ${rules.length ? '' : '<div class="notice error">规则列表读不到，先刷新一次。</div>'}
+  const activeRules = rules.filter(r => r.used && adminEditableRuleKeys.has(r.key));
+  const groups = ruleGroups.map(([label, pattern]) => [label, activeRules.filter(r => pattern.test(r.key))]);
+  groups.push(['其他已接入规则', activeRules.filter(r => !ruleGroups.some(([, pattern]) => pattern.test(r.key)))]);
+  const rulesBlock = rules.length ? `
+    <p class="muted">修改后点该行「保存」。系统在后续执行相关操作时读取新值，无需重启。恢复默认只影响这一项。</p>
     <div class="card" style="overflow-x:auto">
       <table>
         <thead><tr><th>规则</th><th>当前值</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody>${rules.map(ruleRow).join('')}</tbody>
+        ${groups.filter(([, rows]) => rows.length).map(([label, rows]) => `<tbody>
+          <tr><th scope="rowgroup" colspan="4">${esc(label)}</th></tr>
+          ${rows.map(r => ruleRow(r)).join('')}
+        </tbody>`).join('')}
       </table>
-      <p class="tiny muted" style="margin-bottom:0">「已确认」表示有依据并已被人核对过；「产品默认」是我们定的值，学校可以改；「待确认」是还没定，值为空。</p>
-    </div>`;
+      <p class="tiny muted" style="margin-bottom:0">「已确认」包含已有确认和管理员手动保存，不等同于校方政策；「产品默认」为系统预设；「待确认」为尚未定稿。保存和恢复默认都会留下审计记录。</p>
+    </div>` : '<div class="notice error">暂时无法读取规则，请刷新重试。</div>';
 
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
@@ -2550,14 +2576,6 @@ async function renderAdmin(message = '', isError = false) {
 
     <h2>规则配置</h2>
     ${rulesBlock}
-
-    <h2>尚未建设</h2>
-    <div class="card">
-      ${(data.notBuiltYet ?? []).length
-    ? `<p class="muted">以下模块还没有界面。列出来是为了让状态可见，不用空白页假装已完成。</p>
-         <ul class="muted">${data.notBuiltYet.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
-    : '<p class="muted" style="margin:0">目前没有列出的未建模块。这份清单空了，不代表系统没有缺陷——已知限制记在 docs 里。</p>'}
-    </div>
   `, 'admin');
   bindLogout();
 
