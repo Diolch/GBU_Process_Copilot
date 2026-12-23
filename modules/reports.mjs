@@ -357,6 +357,14 @@ function recordFromReport(db, actor, rep, items, at) {
   return out;
 }
 
+function validateReviewNote(action, note) {
+  ensure(note == null || (typeof note === 'string' && note.length <= 250),
+    '审核理由不能超过250字', 400, 'REASON_TOO_LONG');
+  if (action === 'reject') {
+    ensure(typeof note === 'string' && note.trim(), '驳回必须写理由，负责人要看到原因', 400, 'NOTE_REQUIRED');
+  }
+}
+
 export function decideReport(db, root, actor, { reportId, action, note = null, expectedVersion } = {}) {
   ensure(hasRole(db, actor.id, 'office'), '只有学工可以审核申报', 403, 'NOT_AUTHORIZED');
   ensure(action === 'accept' || action === 'reject', '审核动作只能是「通过」或「驳回」', 400, 'BAD_ACTION');
@@ -368,9 +376,7 @@ export function decideReport(db, root, actor, { reportId, action, note = null, e
     if (expectedVersion !== undefined) {
       ensure(rep.version === expectedVersion, '申报已更新，请刷新后重试', 409, 'VERSION_CONFLICT');
     }
-    if (action === 'reject') {
-      ensure(typeof note === 'string' && note.trim(), '驳回必须写理由，负责人要看到原因', 400, 'NOTE_REQUIRED');
-    }
+    validateReviewNote(action, note);
 
     const at = nowIso();
     const minutes = retentionMinutes(db);
@@ -455,6 +461,7 @@ export function decideReportsBatch(db, root, actor, { reportIds, action, note = 
       const rep = db.one('SELECT * FROM abnormal_reports WHERE id = ?', id);
       ensure(rep, `申报 ${id} 不存在`, 404, 'REPORT_NOT_FOUND');
       ensure(rep.status === 'pending' || rep.status === 'needs_info', `申报 ${id} 已经处理过`, 409, 'INVALID_STATUS');
+      validateReviewNote(action, note);
 
       const at = nowIso();
       const minutes = retentionMinutes(db);

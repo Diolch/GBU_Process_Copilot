@@ -945,7 +945,15 @@ function postRowHtml(i, p = {}) {
 function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReviewer = false } = {}) {
   const posts = Array.isArray(p.posts) && p.posts.length ? p.posts : [{}];
   const teacherOptions = (selected, list = teachers) => list.map((r) => `<option value="${r.id}" ${Number(selected) === r.id ? 'selected' : ''}>${esc(r.name)} · 企业微信：${esc(r.hidden ? '未公开' : (r.wechat || '未提供'))} · 邮箱：${esc(r.hidden ? '未公开' : (r.email || '未提供'))}</option>`).join('');
-  const reviewerOpts = teacherOptions(p.reviewer_id, reviewers);
+  const teacherPicker = (id, searchId, label, selected, list, required = false) => `
+    <button type="button" class="ghost" id="${id}-open" aria-haspopup="dialog">选择老师</button>
+    <select id="${id}" ${required ? 'required ' : ''}hidden><option value="">请选择${label}</option>${teacherOptions(selected, list)}</select>
+    <dialog id="${id}-dialog" class="teacher-picker" aria-labelledby="${id}-heading">
+      <div class="spread"><h2 id="${id}-heading">选择${label}</h2><button type="button" class="ghost" data-close>关闭</button></div>
+      <input id="${searchId}" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索${label}" autofocus>
+      <div class="teacher-picker-results" data-results></div>
+      <p class="muted" data-empty role="status" hidden>当前无匹配结果，请检查输入。</p>
+    </dialog>`;
   return `
     <form id="plan-form" class="card">
       <label for="title">活动主题</label>
@@ -999,14 +1007,12 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
       <input id="poster-file" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
       <div class="hint">JPG、PNG 或 WEBP，不超过 5MB；发布后在「活动招募」展示。补正或修改时，不选新图则保留原海报。</div>
 
-      <label for="guide_teacher_id">指导老师（必填）</label>
-      <input id="guide-search" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索指导老师">
-      <select id="guide_teacher_id" required><option value="">请选择指导老师</option>${teacherOptions(p.guide_teacher_id)}</select>
+      <label for="guide_teacher_id-open">指导老师（必填）</label>
+      ${teacherPicker('guide_teacher_id', 'guide-search', '指导老师', p.guide_teacher_id, teachers, true)}
       <div class="hint">默认与所选一级审核人相同；也可独立选择其他老师。</div>
       ${showReviewer ? `
-        <label for="reviewer">一级审核人</label>
-        <input id="reviewer-search" type="search" placeholder="搜索姓名、企业微信或邮箱" aria-label="搜索一级审核人">
-        <select id="reviewer"><option value="">请选择一级审核人</option>${reviewerOpts}</select>
+        <label for="reviewer-open">一级审核人</label>
+        ${teacherPicker('reviewer', 'reviewer-search', '一级审核人', p.reviewer_id, reviewers)}
         <div class="hint">可选择全体老师（包括学工老师），不根据指导老师自动选择审核人。</div>` : ''}
       <div class="hint" style="margin-top:12px">安全与应急等完整内容请写入活动申请方案附件：<a href="/api/application-plan-template" download>下载方案模板</a>，填写后上传给审核老师查看。</div>
       <input id="plan-file" type="file" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="上传活动申请方案">
@@ -1061,22 +1067,62 @@ function readPlanForm(root) {
 }
 
 /** 表单交互：增删岗位、草稿自动保存。applicationId 为 null 表示新申请。 */
+function bindTeacherPicker(select, searchId, label) {
+  if (!select) return () => {};
+  const open = document.getElementById(`${select.id}-open`);
+  const dialog = document.getElementById(`${select.id}-dialog`);
+  const search = document.getElementById(searchId);
+  const results = dialog.querySelector('[data-results]');
+  const empty = dialog.querySelector('[data-empty]');
+  const sync = () => {
+    open.textContent = select.value ? select.selectedOptions[0].textContent : '选择老师';
+    open.setAttribute('aria-label', `${label}：${open.textContent}`);
+  };
+  const filter = () => {
+    const q = search.value.trim().toLowerCase();
+    const matches = Array.from(select.options).filter(o => o.value && o.textContent.toLowerCase().includes(q));
+    results.replaceChildren(...matches.map(o => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ghost';
+      button.textContent = o.textContent;
+      button.setAttribute('aria-pressed', String(o.value === select.value));
+      button.onclick = () => {
+        select.value = o.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        dialog.close();
+      };
+      return button;
+    }));
+    empty.hidden = matches.length > 0;
+  };
+  open.onclick = () => { search.value = ''; filter(); dialog.showModal(); };
+  dialog.querySelector('[data-close]').onclick = () => dialog.close();
+  search.addEventListener('input', filter);
+  search.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  select.addEventListener('change', sync);
+  select.addEventListener('invalid', e => {
+    e.preventDefault();
+    open.focus();
+    open.click();
+  });
+  sync();
+  return sync;
+}
+
 function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
   const form = document.getElementById('plan-form');
   if (!form) return;
   const guide = document.getElementById('guide_teacher_id');
   const reviewer = document.getElementById('reviewer');
+  const syncGuide = bindTeacherPicker(guide, 'guide-search', '指导老师');
+  bindTeacherPicker(reviewer, 'reviewer-search', '一级审核人');
   let guideIsManual = Boolean(guide?.value && guide.value !== reviewer?.value);
   guide?.addEventListener('change', () => { guideIsManual = Boolean(guide.value); });
   reviewer?.addEventListener('change', () => {
-    if (guide && !guideIsManual) guide.value = reviewer.value;
+    if (guide && !guideIsManual) { guide.value = reviewer.value; syncGuide(); }
   });
-  for (const [searchId, select] of [['reviewer-search', reviewer], ['guide-search', guide]]) {
-    document.getElementById(searchId)?.addEventListener('input', (e) => {
-      const q = e.target.value.trim().toLowerCase();
-      for (const option of select?.options ?? []) option.hidden = Boolean(option.value && !option.textContent.toLowerCase().includes(q));
-    });
-  }
   const list = document.getElementById('post-list');
   let rowCount = list.querySelectorAll('.post-row').length;
 
@@ -1298,7 +1344,7 @@ async function renderApplicationDetail(id, message = '', isError = false) {
     <h2>审核</h2>
     <div class="card">
       <label for="reason">原因（打回或终止时必填）</label>
-      <input id="reason" maxlength="200" placeholder="打回请写清要改哪一栏，别只写「不符合要求」">
+      <textarea id="reason" rows="3" maxlength="250" placeholder="最多250字；打回请写清要改哪一栏"></textarea>
       <div class="row" style="margin-top:10px">
         <button data-act="pass">通过</button>
         <button class="ghost" data-act="return">打回补正</button>
@@ -1807,7 +1853,7 @@ async function renderReviews(message = '', isError = false) {
           <div class="row" style="margin-top:12px">
             <button id="batch-accept" class="danger">批量通过</button>
             <button id="batch-reject" class="ghost">批量驳回</button>
-            <input id="batch-note" class="tiny" placeholder="驳回原因（批量驳回时必填）" style="min-width:220px">
+            <input id="batch-note" class="tiny" maxlength="250" placeholder="驳回原因（必填，最多250字）" style="min-width:220px">
           </div>
         </div>`
       : '<div class="empty">目前没有待核实的异常申报。</div>'}`
@@ -2816,7 +2862,7 @@ async function renderAdminReport(id, message = '', isError = false) {
 
   const pending = item.status === 'pending' || item.status === 'needs_info';
   const actions = pending && state.user.roles.includes('office') ? `
-    <input id="decide-note" placeholder="驳回必须写理由；通过可以不写" style="min-width:240px">
+    <input id="decide-note" maxlength="250" placeholder="驳回须填写理由（最多250字）" style="min-width:240px">
     <button data-decide="accept">通过</button>
     <button class="ghost" data-decide="reject">驳回</button>` : '';
 
@@ -2856,14 +2902,17 @@ async function renderAdminReport(id, message = '', isError = false) {
 // ── 学生：与我有关的异常申报 ────────────────────────────────────────────
 async function renderMyReports(message = '', isError = false) {
   let items = [];
-  try { ({ items } = await api('/api/my/reports')); } catch { items = []; }
+  let loadError = '';
+  try { ({ items } = await api('/api/my/reports')); }
+  catch (err) { loadError = err.message || '相关申报暂时无法加载'; }
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
     <h1>与我有关的异常申报</h1>
     <p class="muted">负责人在活动里提交的、涉及你的申报。学工核实前不影响你的劳动时；核实后按结论处理。
       图片在审核通过一小时后自动删除，文字说明会保留。</p>
-    ${items.length ? items.map((r) => reportCard(r, { showActivity: true })).join('')
-    : '<div class="empty">目前没有与你有关的申报。</div>'}`, 'enrollments');
+    ${loadError ? `<div class="notice error">页面没能加载相关申报：${esc(loadError)}，请刷新后重试。</div>`
+      : items.length ? items.map((r) => reportCard(r, { showActivity: true })).join('')
+    : '<div class="empty">目前没有与你有关的申报。</div>'}`, 'reports');
   bindLogout();
 }
 

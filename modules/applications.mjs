@@ -163,6 +163,8 @@ export function review(db, actor, input) {
       ensure(hasRole(db, actor.id, 'office'), '当前身份不能处理学工审核', 403, 'NOT_AUTHORIZED');
     }
 
+    ensure(reason == null || (typeof reason === 'string' && reason.length <= 250),
+      '审核理由不能超过250字', 400, 'REASON_TOO_LONG');
     if (action === 'pass') {
       db.run("UPDATE review_steps SET status = 'passed', decided_at = ? WHERE id = ?", nowIso(), step.id);
     } else {
