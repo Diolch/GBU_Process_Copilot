@@ -38,7 +38,7 @@ import { groupLinkFor, setGroupLink } from './modules/publications.mjs';
 import {
   generateDrafts, listRecords, approveRecords, listEndedActivities, importHoursBatch
 } from './modules/records.mjs';
-import { buildDetail, buildSummary, toCsv, fileNameOf, buildWorkbook, detailColumns, summaryColumns } from './modules/export.mjs';
+import { buildDetail, buildSummary, toCsv, fileNameOf, buildWorkbook, detailColumns, summaryColumns, exportGrades, exportOptions } from './modules/export.mjs';
 import { review } from './modules/applications.mjs';
 import {
   listPublic, publicActivity, applyToActivity, myEnrollments, myInvitations,
@@ -649,7 +649,10 @@ router.post('/api/admin/roster/import', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   const body = await readJson(ctx.req, { maxBytes: 20 * 1024 * 1024 });
   const buffer = body.bufferBase64 ? Buffer.from(body.bufferBase64, 'base64') : null;
-  return { ok: true, ...importRoster(db, ctx.user, { text: body.text ?? null, buffer, dryRun: body.dryRun === true }) };
+  return { ok: true, ...importRoster(db, ctx.user, {
+    text: body.text ?? null, buffer, dryRun: body.dryRun === true,
+    includeGrade: body.includeGrade === true, includeGender: body.includeGender === true
+  }) };
 });
 
 // 老师账号导入：工号九位，管理员通道。支持 CSV 文本或 xlsx base64。
@@ -669,8 +672,13 @@ router.get('/api/admin/export/columns', async (ctx) => {
 // 年级列表：导出筛选用
 router.get('/api/admin/grades', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
-  const rows = db.all("SELECT DISTINCT grade FROM users WHERE grade IS NOT NULL AND grade != '' ORDER BY grade");
-  return { ok: true, items: rows.map((r) => r.grade) };
+  return { ok: true, items: exportGrades(db) };
+});
+
+// 导出筛选选项：学年来自正式劳动时记录，活动类型来自活动分类表
+router.get('/api/admin/export/options', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  return { ok: true, ...exportOptions(db, ctx.user) };
 });
 
 // ── 异常申报（负责人提交 / 管理员审核） ────────────────────────────────
@@ -842,6 +850,7 @@ router.get('/api/admin/export', async (ctx) => {
     grade: ctx.query.grade ?? null,
     className: ctx.query.className ?? null,
     activityId: ctx.query.activityId ?? null,
+    activityType: ctx.query.activityType ?? null,
     source: ctx.query.source ?? null
   };
   // 列多选：?columns=name,studentNo,grade 逗号分隔；不传 = 全部列

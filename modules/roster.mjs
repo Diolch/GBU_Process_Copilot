@@ -1,6 +1,8 @@
 // 名册导入
 //
-// 输入五列：姓名、学号、年级、班级、性别。学号八位数字；性别选填。
+// 输入前三列固定为：姓名、学号、班级。
+// 只选一个附加字段时，该字段在第 4 列；同时选择时，性别第 4 列、年级第 5 列。
+// 未选择导入的内容均按“其他”处理，不写入系统。
 // 支持两种来源：CSV 文本（text）或 xlsx 二进制（buffer），由调用方二选一传入。
 // 为什么整份校验而不是逐行尽力而为：半份名册比没有名册更难查——
 // 学生登录失败时，没人能一眼看出是「漏导了这一行」还是「这个人本来就不在册」。
@@ -36,7 +38,7 @@ function rowsFromXlsx(buffer) {
  * 输入：text（CSV）或 buffer（xlsx），二者取其一。
  * 返回 { rows, errors }；errors 里的行号是文件里的真实行号（从 1 起）。
  */
-export function parseRoster(text, buffer = null) {
+export function parseRoster(text, buffer = null, { includeGrade = false, includeGender = false } = {}) {
   const lines = buffer ? rowsFromXlsx(buffer) : normalizeCsv(text ?? '').split('\n');
   const rows = [];
   const errors = [];
@@ -54,12 +56,19 @@ export function parseRoster(text, buffer = null) {
       if (!line.trim()) return;
       cells = splitCsvLine(line);
     }
-    // 表头：第一列写着「姓名」或整行含「学号」字样，跳过而不报错
-    if (cells.length && (cells[0] === '姓名' || cells.join('').includes('学号'))) return;
+    if (cells[0] === '姓名' && cells[1] === '学号' && cells[2] === '班级') return;
 
-    const [name = '', studentNo = '', grade = '', className = '', gender = ''] = cells;
+    const name = cells[0] ?? '';
+    const studentNo = cells[1] ?? '';
+    const className = cells[2] ?? '';
+    const fourthColumn = cells[3] ?? '';
+    const fifthColumn = cells[4] ?? '';
+    const gender = includeGender === true ? fourthColumn : null;
+    const grade = includeGrade === true
+      ? (includeGender === true ? fifthColumn : fourthColumn)
+      : null;
     if (cells.length < 3) {
-      errors.push({ line: lineNo, studentNo, reason: '列数不足，应为「姓名,学号,年级,班级,性别」' });
+      errors.push({ line: lineNo, studentNo, reason: '列数不足，应至少包含「姓名,学号,班级」' });
       return;
     }
     if (!name) { errors.push({ line: lineNo, studentNo, reason: '姓名为空' }); return; }
@@ -68,12 +77,14 @@ export function parseRoster(text, buffer = null) {
       return;
     }
     if (!className) { errors.push({ line: lineNo, studentNo, reason: '班级为空' }); return; }
+    if (includeGender === true && !gender) { errors.push({ line: lineNo, studentNo, reason: '已选择导入性别，第 4 列性别不能为空' }); return; }
+    if (includeGrade === true && !grade) { errors.push({ line: lineNo, studentNo, reason: `已选择导入年级，第 ${includeGender === true ? 5 : 4} 列年级不能为空` }); return; }
     if (seen.has(studentNo)) {
       errors.push({ line: lineNo, studentNo, reason: `学号与第 ${seen.get(studentNo)} 行重复` });
       return;
     }
     seen.set(studentNo, lineNo);
-    rows.push({ line: lineNo, name, studentNo, grade: grade || null, className, gender: gender || null });
+    rows.push({ line: lineNo, name, studentNo, className, grade: includeGrade === true ? grade : null, gender: includeGender === true ? gender : null });
   });
 
   if (!lines.some((l) => (buffer ? l.some((c) => c !== '') : l.trim()))) {
@@ -87,9 +98,9 @@ export function parseRoster(text, buffer = null) {
  * 输入 text（CSV）或 buffer（xlsx）。
  * dryRun=true 只算结果不写库，供界面先预览「会新增几人、改几人、哪几行有错」。
  */
-export function importRoster(db, actor, { text = null, buffer = null, dryRun = false, initialPassword = null } = {}) {
+export function importRoster(db, actor, { text = null, buffer = null, dryRun = false, initialPassword = null, includeGrade = false, includeGender = false } = {}) {
   ensure(hasRole(db, actor.id, 'admin'), '只有管理员可以导入名册', 403, 'NOT_ADMIN');
-  const { rows, errors } = parseRoster(text, buffer);
+  const { rows, errors } = parseRoster(text, buffer, { includeGrade, includeGender });
   if (errors.length) {
     // 整份不写库：错误行原样返回，改完再导
     return { imported: false, total: rows.length + errors.length, created: 0, updated: 0, unchanged: 0, errors };
@@ -102,8 +113,13 @@ export function importRoster(db, actor, { text = null, buffer = null, dryRun = f
     const mustChange = db.rule('security.force_password_change') === true ? 1 : 0;
     const plan = { created: [], updated: [], unchanged: [] };
 
-    for (const r of rows) {
-      const u = db.one('SELECT id, name, class_name, grade, gender FROM users WHERE student_no = ?', r.studentNo);
+    for (const row of rows) {
+      const u = db.one('SELECT id, name, class_name, grade, gender FROM users WHERE student_no = ?', row.studentNo);
+      const r = {
+        ...row,
+        grade: row.grade ?? u?.grade ?? null,
+        gender: row.gender ?? u?.gender ?? null
+      };
       if (!u) { plan.created.push(r); continue; }
       if (u.name !== r.name || (u.class_name ?? '') !== r.className
         || (u.grade ?? '') !== (r.grade ?? '') || (u.gender ?? '') !== (r.gender ?? '')) {

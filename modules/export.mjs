@@ -2,7 +2,7 @@
 //
 // 口径（博士 2026-12-11 / 12-14）：
 //   1. 只导出已正式记录的条目——统计里有的才算，待审、退回一律不进。
-//   2. 范围由管理员手选：学年 / 班级 / 活动 / 来源，任意组合，不选就是全校。
+//   2. 范围可按学年 / 年级 / 班级 / 活动 / 活动类型组合筛选，不选就是不限。
 //   3. 先出 CSV（Excel 直接能开，带 BOM 不乱码），xlsx 之后补。
 //
 // 为什么分成两个文件而不是一个：CSV 一个文件就是一张表。
@@ -20,6 +20,25 @@ const SOURCE_TEXT = {
   school_batch: '学校统一发放'
 };
 
+// 名单填写的年级优先；未填写时，八位学生学号的前两位表示入学年份。
+const EXPORT_GRADE = `COALESCE(NULLIF(TRIM(u.grade), ''), CASE
+  WHEN u.role_type = 'student' AND length(u.student_no) = 8 AND u.student_no NOT GLOB '*[^0-9]*'
+  THEN '20' || substr(u.student_no, 1, 2) || '级' END)`;
+
+export function exportGrades(db) {
+  return db.all(`SELECT DISTINCT ${EXPORT_GRADE} AS grade FROM users u
+                  WHERE u.role_type = 'student' AND ${EXPORT_GRADE} IS NOT NULL ORDER BY grade`)
+    .map((r) => r.grade);
+}
+
+export function exportOptions(db, actor) {
+  ensure(canExport(db, actor), '只有管理员或学工可以导出', 403, 'NOT_AUTHORIZED');
+  return {
+    years: db.all("SELECT DISTINCT year FROM ledger WHERE TRIM(year) <> '' ORDER BY year DESC").map((r) => r.year),
+    activityTypes: db.all("SELECT code, name FROM categories WHERE kind = 'activity' ORDER BY sort, code")
+  };
+}
+
 /** 过滤条件归一化：空字符串一律当「不限」。 */
 function normalize(filters = {}) {
   const f = {
@@ -27,6 +46,7 @@ function normalize(filters = {}) {
     grade: filters.grade ? String(filters.grade).trim() : null,
     className: filters.className ? String(filters.className).trim() : null,
     activityId: filters.activityId ? Number(filters.activityId) : null,
+    activityType: filters.activityType ? String(filters.activityType).trim() : null,
     source: filters.source ? String(filters.source).trim() : null
   };
   if (f.activityId !== null && !Number.isInteger(f.activityId)) f.activityId = null;
@@ -37,18 +57,20 @@ function query(db, f) {
   const where = [];
   const params = [];
   if (f.year) { where.push('l.year = ?'); params.push(f.year); }
-  if (f.grade) { where.push('u.grade = ?'); params.push(f.grade); }
+  if (f.grade) { where.push(`${EXPORT_GRADE} = ?`); params.push(f.grade); }
   if (f.className) { where.push('u.class_name = ?'); params.push(f.className); }
   if (f.activityId) { where.push('p.activity_id = ?'); params.push(f.activityId); }
+  if (f.activityType) { where.push('a.category_code = ?'); params.push(f.activityType); }
   if (f.source) { where.push('l.source = ?'); params.push(f.source); }
   const sql = `
-    SELECT l.id, l.minutes, l.year, l.source, l.recorded_at,
-           u.name, u.student_no, u.class_name, u.grade, u.gender,
-           p.occurred_on, p.activity_id, a.title, po.name AS post_name
+    SELECT l.id, l.minutes, l.year, l.recorded_at,
+           u.name, u.student_no, u.class_name, ${EXPORT_GRADE} AS grade, u.gender,
+           p.occurred_on, p.activity_id, a.title, po.name AS post_name, c.name AS activity_type
       FROM ledger l
       JOIN users u ON u.id = l.student_id
       LEFT JOIN participations p ON p.id = l.participation_id
       LEFT JOIN activities a ON a.id = p.activity_id
+      LEFT JOIN categories c ON c.code = a.category_code
       LEFT JOIN posts po ON po.id = p.post_id
      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
      ORDER BY u.class_name, u.student_no, p.occurred_on, l.id`;
@@ -71,7 +93,7 @@ const DETAIL_COLUMNS = [
   { key: 'occurredOn', label: '劳动日期', get: (r) => r.occurred_on ?? '' },
   { key: 'title', label: '活动/事由', get: (r) => r.title ?? '—' },
   { key: 'post', label: '岗位', get: (r) => r.post_name ?? '' },
-  { key: 'source', label: '来源', get: (r) => SOURCE_TEXT[r.source] ?? r.source },
+  { key: 'activityType', label: '活动类型', get: (r) => r.activity_type ?? '' },
   { key: 'hours', label: '劳动时（小时）', get: (r) => hours(r.minutes) },
   { key: 'recordedAt', label: '记录时间', get: (r) => String(r.recorded_at).slice(0, 16).replace('T', ' ') }
 ];
@@ -95,7 +117,7 @@ function canExport(db, actor) {
 /** 按勾选的列（keys 数组）过滤列定义；空/未给 = 全部列。 */
 function pickColumns(cols, keys) {
   if (!Array.isArray(keys) || keys.length === 0) return cols;
-  const want = new Set(keys);
+  const want = new Set(keys.map((key) => key === 'source' ? 'activityType' : key));
   const picked = cols.filter((c) => want.has(c.key));
   return picked.length ? picked : cols; // 全都不认识则退回全列，避免导出空表
 }

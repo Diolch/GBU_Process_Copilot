@@ -13,6 +13,9 @@ async function refreshUnread() {
   if (!state.user) { state.unread = 0; return; }
   try {
     const r = await api('/api/me');
+    // 审核通过后服务端可能刚授予 owner 角色；同步完整用户身份，
+    // 否则导航和路由仍会继续使用登录时缓存的旧角色集合。
+    if (r.user) state.user = r.user;
     state.unread = Number(r.unread) || 0;
   } catch { /* 取不到就保持原值，不因为红点把页面弄崩 */ }
 }
@@ -2487,12 +2490,15 @@ async function renderAdmin(message = '', isError = false) {
     </div>
     <h2>名册导入</h2>
     <div class="card">
-      <p class="muted">五列：姓名、学号（八位数字）、年级、班级、性别。支持 <code>.csv</code> 与 <code>.xlsx</code>。
-        任何一行不合格，整份都不导入——半份名册比没有名册更难查。已有学号只更新基本信息，不重置密码、不改账号状态。</p>
+      <p class="muted">前三列必填：姓名、八位数字学号、班级。只勾选性别或年级时，所选字段放第 4 列；两项都勾选时，性别放第 4 列、年级放第 5 列。勾选的字段每行必填，多余列不保存。支持 <code>.csv</code> 与 <code>.xlsx</code>。任一行校验失败，整份不导入。</p>
       <input type="file" id="roster-file" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
       <div class="tiny muted" id="roster-enc" style="margin-top:4px"></div>
       <label for="roster-text" style="margin-top:10px">或直接粘贴（含表头也可，逗号分隔）</label>
-      <textarea id="roster-text" rows="6" placeholder="姓名,学号,年级,班级,性别&#10;张三,20240011,2024级,数学 1 班,男"></textarea>
+      <textarea id="roster-text" rows="6"></textarea>
+      <div class="row" style="margin-top:10px">
+        <label class="check"><input type="checkbox" id="roster-include-gender" style="width:auto"> 导入性别</label>
+        <label class="check"><input type="checkbox" id="roster-include-grade" style="width:auto"> 导入年级</label>
+      </div>
       <div class="row" style="margin-top:10px">
         <button class="ghost" id="roster-preview">先看会改什么</button>
         <button id="roster-import">导入名册</button>
@@ -2588,8 +2594,8 @@ async function renderAdmin(message = '', isError = false) {
           <div class="tiny muted">已有账号的密码没有改动；这份密码不写入任何页面，刷新就看不到了。</div>
         </div>` : ''}
       ${rows.length ? `
-        <table><thead><tr><th>姓名</th><th>学号</th><th>年级</th><th>班级</th><th>性别</th></tr></thead>
-          <tbody>${rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.studentNo)}</td><td>${esc(x.grade ?? '—')}</td><td>${esc(x.className)}</td><td>${esc(x.gender ?? '—')}</td></tr>`).join('')}</tbody></table>
+        <table><thead><tr><th>姓名</th><th>学号</th><th>班级</th><th>性别</th><th>年级</th></tr></thead>
+          <tbody>${rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.studentNo)}</td><td>${esc(x.className)}</td><td>${esc(x.gender ?? '—')}</td><td>${esc(x.grade ?? '—')}</td></tr>`).join('')}</tbody></table>
         ${rows.length >= 50 ? '<p class="tiny muted">只列出前 50 行。</p>' : ''}` : ''}`;
   };
 
@@ -2598,7 +2604,9 @@ async function renderAdmin(message = '', isError = false) {
     const bufferBase64 = rosterBuffer ?? null;
     if (!bufferBase64 && !text.trim()) { await renderAdmin('先把内容贴进来或选一个文件。', true); return; }
     try {
-      const r = await api('/api/admin/roster/import', { method: 'POST', body: { text: text || null, bufferBase64, dryRun } });
+      const includeGrade = document.getElementById('roster-include-grade').checked;
+      const includeGender = document.getElementById('roster-include-gender').checked;
+      const r = await api('/api/admin/roster/import', { method: 'POST', body: { text: text || null, bufferBase64, dryRun, includeGrade, includeGender } });
       if (r.imported) await renderAdmin(`名册已导入：新增 ${r.created} 人，更新 ${r.updated} 人。${r.initialPassword ? `新账号初始密码 ${r.initialPassword}（只显示这一次）` : ''}`);
       else showRoster(r);
     } catch (err) {
@@ -2901,8 +2909,8 @@ async function renderAccount(message = '', isError = false) {
 
 // ── 劳动时记录导出（独立于劳动时审核） ────────────────────────────────
 async function renderExport(message = '', isError = false) {
-  const [{ detail, summary }, { items: grades }] = await Promise.all([
-    api('/api/admin/export/columns'), api('/api/admin/grades')
+  const [{ detail, summary }, { items: grades }, options] = await Promise.all([
+    api('/api/admin/export/columns'), api('/api/admin/grades'), api('/api/admin/export/options')
   ]);
   const cols = (kind) => (kind === 'detail' ? detail : summary);
   const checks = (kind) => cols(kind).map((c, i) => `<label class="check"><input type="checkbox" name="export-column" value="${esc(c.key)}" ${i < (kind === 'detail' ? 9 : 8) ? 'checked' : ''} style="width:auto"> ${esc(c.label)}</label>`).join('');
@@ -2913,10 +2921,10 @@ async function renderExport(message = '', isError = false) {
     <form id="export-form" class="card">
       <div class="row"><label>导出类型<select id="export-kind"><option value="summary">汇总（每人一行）</option><option value="detail">明细（每条记录一行）</option></select></label>
       <label>文件格式<select id="export-format"><option value="csv">CSV</option><option value="xlsx">XLSX（汇总+明细）</option></select></label></div>
-      <div class="row"><label>学年（选填）<input id="export-year" placeholder="例如 2026-2027"></label>
+      <div class="row"><label>学年（选填）<select id="export-year"><option value="">不限</option>${(options.years ?? []).map(y => `<option value="${esc(y)}">${esc(y)}</option>`).join('')}</select></label>
       <label>年级（选填）<select id="export-grade"><option value="">不限</option>${grades.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}</select></label>
       <label>班级（选填）<input id="export-class" placeholder="不限"></label></div>
-      <label>来源（选填）<select id="export-source"><option value="">不限</option><option value="activity">活动</option><option value="cafe">咖啡厅</option><option value="venue">场馆</option><option value="school_batch">学校统一发放</option></select></label>
+      <label>活动类型（选填）<select id="export-activity-type"><option value="">不限</option>${(options.activityTypes ?? []).map(t => `<option value="${esc(t.code)}">${esc(t.name)}</option>`).join('')}</select></label>
       <h2>导出信息</h2><div id="export-columns">${checks('summary')}
 </div>
       <div class="row" style="margin-top:16px"><button type="submit">生成下载链接</button><a id="export-download" class="button ghost" hidden download>下载</a></div>
@@ -2930,7 +2938,7 @@ async function renderExport(message = '', isError = false) {
     const params = new URLSearchParams({
       kind: kind.value, format: document.getElementById('export-format').value,
       year: document.getElementById('export-year').value.trim(), grade: document.getElementById('export-grade').value,
-      className: document.getElementById('export-class').value.trim(), source: document.getElementById('export-source').value
+      className: document.getElementById('export-class').value.trim(), activityType: document.getElementById('export-activity-type').value
     });
     const selected = [...document.querySelectorAll('[name="export-column"]:checked')].map(x => x.value);
     if (selected.length) params.set('columns', selected.join(','));
