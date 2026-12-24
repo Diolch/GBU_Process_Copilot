@@ -13,7 +13,7 @@ import {
   startRevision, submitRevision, cancelRevision
 } from './applications.mjs';
 import { publishActivity, approvedVersion } from './publications.mjs';
-import { summary as hoursSummary, ledgerOf } from './hours.mjs';
+import { summary as hoursSummary, ledgerOf, sourceDetails } from './hours.mjs';
 import { hasRole, isTeacher } from './applications.mjs';
 import {
   applyWorker, applyParticipant, postStats, activityStats, listMine as listMyEnrollments,
@@ -227,6 +227,7 @@ export function myInvitations(db, user) {
 export function myHours(db, user) {
   return {
     summary: hoursSummary(db, user.id),
+    details: sourceDetails(db, user.id),
     ledger: ledgerOf(db, user.id, 50)
   };
 }

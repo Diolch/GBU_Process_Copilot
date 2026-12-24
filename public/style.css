@@ -265,3 +265,27 @@ button.tiny { padding: 5px 12px; font-size: 12px; }
   .recruitment-with-poster { grid-template-columns: minmax(0, 1fr); }
   .recruitment-with-poster .recruitment-poster { margin-inline: auto; }
 }
+
+/* 活动列表的分类筛选条：单选式标签，当前分类高亮，数字为各分类下的活动数 */
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.filter-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card); color: var(--muted);
+  font: inherit; font-size: 13px; line-height: 1.6; cursor: pointer;
+}
+.filter-chip:hover { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.filter-chip.active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.chip-count { font-size: 11px; opacity: 0.8; }
+
+/* 我的劳动时：整张分类卡是按钮，点开后在卡片下方展开该分类的参与条目 */
+.source-card {
+  display: block; width: 100%; text-align: left;
+  background: var(--card); color: var(--ink);
+  border: 1px solid var(--line); cursor: pointer;
+}
+.source-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.source-card[aria-expanded="true"] { border-color: var(--accent); }
+.source-sub { display: block; margin-top: 2px; }
+.source-toggle { display: block; margin-top: 6px; color: var(--accent); }
+.hours-detail { border-left: 3px solid var(--accent); }

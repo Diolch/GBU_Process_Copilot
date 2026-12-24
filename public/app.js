@@ -224,6 +224,7 @@ function bindLogout() {
   btn.addEventListener('click', async () => {
     try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
     state.user = null;
+    activityCategoryFilter = '';
     location.hash = '';
     renderLogin();
   });
@@ -449,11 +450,23 @@ async function readTableFile(file) {
 
 // ── 活动列表 ────────────────────────────────────────────────────────────
 let recruitmentTimer;
+// 活动分类筛选：空串表示全部。留在模块级，进活动详情再返回时仍停在刚选的分类。
+let activityCategoryFilter = '';
+
 async function renderActivities() {
   const { items } = await api('/api/activities');
-  const body = items.length === 0
-    ? '<div class="empty">目前没有可见的活动。</div>'
-    : items.map((a) => `
+  const filter = activityCategoryFilter;
+  const visible = filter ? items.filter((a) => a.categoryCode === filter) : items;
+  const countOf = (code) => items.filter((a) => a.categoryCode === code).length;
+  const chip = (code, label, count) => `<button type="button" class="filter-chip${filter === code ? ' active' : ''}" data-category-filter="${code}" aria-pressed="${filter === code}">${esc(label)}<span class="chip-count">${count}</span></button>`;
+  const filterBar = `<div class="filter-bar" role="group" aria-label="按活动分类筛选">${chip('', '全部', items.length)}${CATEGORIES.map((c) => chip(c.code, c.name, countOf(c.code))).join('')}</div>`;
+  const emptyText = filter
+    ? `「${esc(categoryName(filter))}」分类下暂无活动。`
+    : '目前没有可见的活动。';
+
+  const body = visible.length === 0
+    ? `<div class="empty">${emptyText}${filter ? ' <button type="button" class="ghost tiny" data-category-clear>查看全部活动</button>' : ''}</div>`
+    : visible.map((a) => `
       <div class="card${a.posterUrl ? ' recruitment-with-poster' : ''}" data-recruitment-end="${esc(a.endAt)}" data-recruitment-until="${esc(a.recruitmentUntil)}">
         ${a.posterUrl ? `<img class="recruitment-poster" src="${esc(a.posterUrl)}" alt="${esc(a.title)}海报" loading="lazy"><div class="recruitment-card-content">` : ''}
         <div class="spread">
@@ -464,13 +477,23 @@ async function renderActivities() {
         <div class="muted">${esc(a.place)}${a.placeNote ? `（${esc(a.placeNote)}）` : ''}</div>
         <div class="tiny" data-recruitment-countdown ${a.recruitmentStopped ? 'hidden' : ''}>${a.recruitmentStopped ? '' : `剩余 ${esc(a.recruitmentRemainingMinutes)} 分钟`}</div>
         <div class="row" style="margin-top:8px">
+          <span class="badge">${esc(a.categoryCode ? categoryName(a.categoryCode) : '未分类')}</span>
           <span class="badge">参与者 ${a.participant.admitted}/${a.participant.capacity} · 余 ${a.participant.remaining}</span>
           <span class="badge">工作人员 ${a.worker.admitted}/${a.worker.capacity} · 余 ${a.worker.remaining}</span>
         </div>
         ${a.posterUrl ? `<p><a href="#/activities/${a.activityId}" class="button ghost" data-recruitment-link>${a.recruitmentStopped ? '查看活动' : '查看报名'}</a></p></div>` : ''}
       </div>`).join('');
-  app.innerHTML = layout(`<h1>活动招募</h1><div id="recruitment-list">${body}</div>`, 'activities');
+  app.innerHTML = layout(`<h1>活动招募</h1>${filterBar}<div id="recruitment-list">${body}</div>`, 'activities');
   bindLogout();
+  app.querySelectorAll('[data-category-filter]').forEach((btn) => btn.addEventListener('click', () => {
+    activityCategoryFilter = btn.dataset.categoryFilter || '';
+    renderActivities();
+  }));
+  const clearBtn = app.querySelector('[data-category-clear]');
+  if (clearBtn) clearBtn.addEventListener('click', () => {
+    activityCategoryFilter = '';
+    renderActivities();
+  });
   clearTimeout(recruitmentTimer);
   const list = document.getElementById('recruitment-list');
   const update = () => {
@@ -498,7 +521,7 @@ async function renderActivities() {
         next = Math.min(next, left % 60000 || 60000);
       }
     }
-    if (!list.firstElementChild) list.innerHTML = '<div class="empty">目前没有可见的活动。</div>';
+    if (!list.firstElementChild) list.innerHTML = `<div class="empty">${emptyText}</div>`;
     if (Number.isFinite(next)) recruitmentTimer = setTimeout(update, Math.min(next, 60000));
   };
   update();
@@ -563,6 +586,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
     ${notice(message, isError ? 'error' : '')}
     ${backLink('#/activities', '活动列表')}
     <h1>${esc(item.title)}</h1>
+    ${item.category ? `<p class="tiny muted" style="margin-top:-6px">活动分类：${esc(categoryName(item.category))}</p>` : ''}
     ${item.posterUrl ? `<div class="card"><img class="recruitment-poster" src="${esc(item.posterUrl)}" alt="活动海报"></div>` : ''}
     <div class="card">
       <div><strong>${esc(item.timeText ?? `${item.startText} – ${item.endText}`)}</strong></div>
@@ -721,17 +745,49 @@ async function respondInvitation(id, accept) {
 }
 
 // ── 我的劳动时 ──────────────────────────────────────────────────────────
+// 每个来源分类一张卡；点卡片展开该分类下参与的活动、本人身份与劳动时（再点收起）。
 async function renderMyHours() {
   const data = await api('/api/hours/mine');
   const s = data.summary;
-  const cards = Object.entries(s.bySource).map(([, v]) => `
-    <div class="card">
+  const details = data.details ?? null;
+
+  const detailPanel = (key) => {
+    const d = details?.[key];
+    if (!d) {
+      return `<div class="card hours-detail" id="hours-detail-${key}" data-hours-panel="${key}" hidden>
+        <div class="tiny muted">当前服务端没有返回该分类的参与明细，请刷新页面；仍然如此请联系管理员。</div>
+      </div>`;
+    }
+    const rows = d.items.map((it) => `
+      <tr>
+        <td>${esc(it.title)}${it.occurredOn ? `<div class="tiny muted">${esc(it.occurredOn)}</div>` : ''}</td>
+        <td>${esc(it.identity || '—')}</td>
+        <td>${hoursText(it.netMinutes)}${it.adjustedMinutes ? `<div class="tiny muted">原始 ${hoursText(it.baseMinutes)}，调整 ${it.adjustedMinutes > 0 ? '+' : ''}${hoursText(it.adjustedMinutes)}</div>` : ''}</td>
+      </tr>`).join('');
+    return `<div class="card hours-detail" id="hours-detail-${key}" data-hours-panel="${key}" hidden>
       <div class="spread">
-        <div>${esc(v.label)}</div>
-        <div><strong>${hoursText(v.totalMinutes)}</strong></div>
+        <strong>${esc(d.label)} · 参与明细</strong>
+        <span class="tiny muted">共 ${d.count} 条，合计 ${hoursText(d.totalMinutes)}</span>
       </div>
-      ${v.adjustedMinutes !== 0 ? `<div class="tiny muted">原始 ${hoursText(v.baseMinutes)}，调整 ${v.adjustedMinutes > 0 ? '+' : ''}${hoursText(v.adjustedMinutes)}</div>` : ''}
-    </div>`).join('');
+      ${d.items.length ? `
+        <table>
+          <thead><tr><th>参与的活动 / 事由</th><th>我的身份</th><th>劳动时</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <p class="tiny muted">只列已正式记录的条目，劳动时为有效净额；待批准的不计入。</p>` : '<div class="empty">该分类暂无已记录的劳动时。</div>'}
+    </div>`;
+  };
+
+  const cards = Object.entries(s.bySource).map(([key, v]) => `
+    <button type="button" class="card source-card" data-hours-source="${key}" aria-expanded="false" aria-controls="hours-detail-${key}">
+      <span class="spread">
+        <span>${esc(v.label)}</span>
+        <span><strong>${hoursText(v.totalMinutes)}</strong></span>
+      </span>
+      ${v.adjustedMinutes !== 0 ? `<span class="tiny muted source-sub">原始 ${hoursText(v.baseMinutes)}，调整 ${v.adjustedMinutes > 0 ? '+' : ''}${hoursText(v.adjustedMinutes)}</span>` : ''}
+      <span class="tiny source-toggle">点击查看参与的活动、身份与劳动时 ▾</span>
+    </button>
+    ${detailPanel(key)}`).join('');
 
   const rows = data.ledger.map((r) => `
     <tr>
@@ -756,6 +812,29 @@ async function renderMyHours() {
       <p class="tiny muted">明细只含已正式记录的条目；已提交但尚未批准的记录不在其中。</p>` : ''}
   `, 'hours');
   bindLogout();
+
+  const sourceBtns = [...app.querySelectorAll('[data-hours-source]')];
+  const collapseAll = () => {
+    for (const btn of sourceBtns) {
+      btn.setAttribute('aria-expanded', 'false');
+      const toggle = btn.querySelector('.source-toggle');
+      if (toggle) toggle.textContent = '点击查看参与的活动、身份与劳动时 ▾';
+      const panel = document.getElementById(`hours-detail-${btn.dataset.hoursSource}`);
+      if (panel) panel.hidden = true;
+    }
+  };
+  for (const btn of sourceBtns) {
+    btn.addEventListener('click', () => {
+      const willOpen = btn.getAttribute('aria-expanded') !== 'true';
+      collapseAll();
+      if (!willOpen) return;
+      btn.setAttribute('aria-expanded', 'true');
+      const toggle = btn.querySelector('.source-toggle');
+      if (toggle) toggle.textContent = '收起 ▴';
+      const panel = document.getElementById(`hours-detail-${btn.dataset.hoursSource}`);
+      if (panel) panel.hidden = false;
+    });
+  }
 }
 
 // ── 现场签到（学生端） ──────────────────────────────────────────────────

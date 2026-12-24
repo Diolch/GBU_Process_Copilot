@@ -80,3 +80,79 @@ export function ledgerOf(db, studentId, limit = 50) {
     netMinutes: r.minutes + r.adjusted
   }));
 }
+
+/**
+ * 每个来源分类下的参与条目：参与的活动（或事由）、本人身份、有效劳动时净额。
+ * 只读取已正式记录的 ledger，与 summary 同口径（原始记录 + 差额调整 = 净额）；
+ * 待审、退回、未通过都不在其中。不返回审核意见、佐证或其他学生资料。
+ */
+export function sourceDetails(db, studentId) {
+  const rows = db.all(
+    `SELECT l.id, l.source, l.minutes, l.recorded_at,
+            (SELECT COALESCE(SUM(a.delta_minutes), 0) FROM ledger_adjustments a WHERE a.ledger_id = l.id) AS delta,
+            sp.occurred_on, sp.ext_ref,
+            act.title AS activity_title,
+            post.name AS post_name,
+            e.kind AS enroll_kind,
+            epost.name AS enroll_post_name,
+            epost2.name AS enroll_second_post_name
+       FROM ledger l
+       LEFT JOIN participations sp ON sp.id = l.participation_id
+       LEFT JOIN activities act ON act.id = sp.activity_id
+       LEFT JOIN posts post ON post.id = sp.post_id
+       LEFT JOIN enrollments e ON e.activity_id = sp.activity_id
+                              AND e.student_id = l.student_id AND e.status = 'admitted'
+       LEFT JOIN posts epost ON epost.id = e.admitted_post_id
+       LEFT JOIN posts epost2 ON epost2.id = e.second_admitted_post_id
+      WHERE l.student_id = ?
+      ORDER BY l.recorded_at DESC, l.id DESC`,
+    studentId
+  );
+
+  const details = {};
+  for (const key of ORDER) {
+    details[key] = { key, label: SOURCE_LABELS[key], items: [], totalMinutes: 0, count: 0 };
+  }
+
+  for (const r of rows) {
+    const bucket = details[r.source];
+    if (!bucket) continue;
+    const adjustedMinutes = Number(r.delta) || 0;
+    bucket.items.push({
+      ledgerId: r.id,
+      title: titleOfDetailRow(r),
+      identity: identityOfDetailRow(r),
+      netMinutes: r.minutes + adjustedMinutes,
+      baseMinutes: r.minutes,
+      adjustedMinutes,
+      occurredOn: r.occurred_on ?? null,
+      recordedAt: r.recorded_at
+    });
+    bucket.totalMinutes += r.minutes + adjustedMinutes;
+    bucket.count += 1;
+  }
+  return details;
+}
+
+/** 活动名优先取活动标题；校级统一发放没有 activities 行，从幂等键还原事由；
+ *  外部来源暂无标题时退回来来源名称，不留空。 */
+function titleOfDetailRow(r) {
+  if (r.activity_title) return r.activity_title;
+  const m = /^hoursbatch:(.+):(\d{4}-\d{2}-\d{2}):([^:]+)$/.exec(r.ext_ref ?? '');
+  if (m) return m[1];
+  return SOURCE_LABELS[r.source] ?? '—';
+}
+
+/** 本人身份：工作人员显示岗位名；活动参与者为「参与者」；校级统一发放没有岗位。
+ *  记录缺少岗位且没有录取记录可核对时返回 null（界面显示「—」），不猜身份。 */
+function identityOfDetailRow(r) {
+  if (r.source === 'activity') {
+    const postName = r.post_name ?? r.enroll_post_name ?? r.enroll_second_post_name;
+    if (postName) return `工作人员 · ${postName}`;
+    if (r.enroll_kind === 'worker') return '工作人员';
+    if (r.enroll_kind === 'participant') return '参与者';
+    return null;
+  }
+  if (r.source === 'school_batch') return '学校统一发放';
+  return null;
+}
