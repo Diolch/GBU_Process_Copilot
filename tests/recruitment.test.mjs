@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { openDb } from '../core/db.mjs';
 import { ensureRules } from '../modules/rules-default.mjs';
 import {
-  applyWorker, applyParticipant, withdrawEnrollment,
+  applyWorker, applyParticipant, withdrawEnrollment, cancelEnrollment,
   postStats, activityStats, listMine
 } from '../modules/recruitment.mjs';
+import { myEnrollments as myEnrollmentsView } from '../modules/views.mjs';
 
 const AT = '2026-12-11T00:00:00.000Z';
 const HOUR = 3600_000;
@@ -155,6 +156,75 @@ test('报名截止后不能抢票', () => {
   const db = setup({ startInHours: 1 });
   assert.throws(() => applyWorker(db, s(2), { activityId: 200, postId: 301 }), /截止/);
   close(db);
+});
+
+test('取消报名：截止前工作人员可取消，名额立即释放并按未报名处理、可重新报名', () => {
+  const db = setup({ post301Capacity: 1 });
+  const r = applyWorker(db, s(2), { activityId: 200, postId: 301 });
+  assert.equal(postStats(db, 200, 301).remaining, 0);
+  // 截止前「我的报名」给出可取消标记与截止时间
+  const before = myEnrollmentsView(db, s(2)).find((it) => it.activityId === 200);
+  assert.ok(before?.canCancel);
+  assert.ok(before.cancelDeadlineText);
+
+  const c = cancelEnrollment(db, s(2), { enrollmentId: r.enrollmentId });
+  assert.equal(c.status, 'withdrawn');
+  assert.equal(db.one('SELECT status FROM enrollments WHERE id = ?', r.enrollmentId).status, 'withdrawn');
+  assert.equal(postStats(db, 200, 301).remaining, 1);
+  // 按未报名处理：活动页/我的报名都不再显示为已报名
+  assert.equal(myEnrollmentsView(db, s(2)).some((it) => it.activityId === 200), false);
+  // 本人重新报名复用同一行，不会多出重复记录
+  const again = applyWorker(db, s(2), { activityId: 200, postId: 301 });
+  assert.equal(again.status, 'admitted');
+  assert.equal(again.enrollmentId, r.enrollmentId);
+  assert.equal(db.one('SELECT COUNT(*) AS n FROM enrollments WHERE activity_id = 200 AND student_id = 2').n, 1);
+  close(db);
+});
+
+test('取消报名：参与者取消后释放名额，可重新报名为工作人员', () => {
+  const db = setup({ participantCapacity: 1 });
+  const p = applyParticipant(db, s(2), { activityId: 200 });
+  assert.equal(activityStats(db, 200).participantRemaining, 0);
+  cancelEnrollment(db, s(2), { enrollmentId: p.enrollmentId });
+  assert.equal(activityStats(db, 200).participantRemaining, 1);
+  assert.equal(db.one('SELECT status FROM enrollments WHERE id = ?', p.enrollmentId).status, 'withdrawn');
+  const w = applyWorker(db, s(2), { activityId: 200, postId: 301 });
+  assert.equal(w.status, 'admitted');
+  close(db);
+});
+
+test('取消报名：只能取消自己的报名，已取消不能再取消', () => {
+  const db = setup();
+  const r = applyWorker(db, s(2), { activityId: 200, postId: 301 });
+  assert.throws(() => cancelEnrollment(db, s(3), { enrollmentId: r.enrollmentId }), /只能取消自己的报名/);
+  assert.throws(() => cancelEnrollment(db, { id: 1 }, { enrollmentId: 999999 }), /报名记录不存在/);
+  cancelEnrollment(db, s(2), { enrollmentId: r.enrollmentId });
+  assert.throws(() => cancelEnrollment(db, s(2), { enrollmentId: r.enrollmentId }), /已不处于有效状态/);
+  close(db);
+});
+
+test('取消报名：截止后不能取消，截止前按工作人员/参与者各自的截止时间判定', () => {
+  const db = setup({ startInHours: 6, participantCapacity: 2 });
+  const w = applyWorker(db, s(2), { activityId: 200, postId: 301 });
+  const p = applyParticipant(db, s(3), { activityId: 200 });
+  // 工作人员提前 2 小时截止（仍开放）；参与者提前 8 小时截止（已过）
+  db.run("UPDATE rules SET value = '2' WHERE key = 'enrollment.worker_close_hours_before_start'");
+  db.run("UPDATE rules SET value = '8' WHERE key = 'enrollment.participant_close_hours_before_start'");
+  assert.throws(() => cancelEnrollment(db, s(3), { enrollmentId: p.enrollmentId }),
+    /参与者报名已于 .* 截止，不能再取消报名/);
+  assert.equal(db.one('SELECT status FROM enrollments WHERE id = ?', p.enrollmentId).status, 'admitted');
+  assert.equal(cancelEnrollment(db, s(2), { enrollmentId: w.enrollmentId }).status, 'withdrawn');
+  close(db);
+
+  const db2 = setup({ startInHours: 6, post301Capacity: 2 });
+  const w2 = applyWorker(db2, s(2), { activityId: 200, postId: 301 });
+  db2.run("UPDATE rules SET value = '8' WHERE key = 'enrollment.worker_close_hours_before_start'");
+  assert.throws(() => cancelEnrollment(db2, s(2), { enrollmentId: w2.enrollmentId }),
+    /工作人员报名已于 .* 截止，不能再取消报名/);
+  assert.equal(db2.one('SELECT status FROM enrollments WHERE id = ?', w2.enrollmentId).status, 'admitted');
+  const after = myEnrollmentsView(db2, s(2)).find((it) => it.activityId === 200);
+  assert.equal(after?.canCancel, false);
+  close(db2);
 });
 
 test('统计同时反映岗位剩余、参与者剩余和工作人员实际占用', () => {

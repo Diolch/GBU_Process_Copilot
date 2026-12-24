@@ -598,6 +598,27 @@ export function confirmPreview(db, actor, input) {
 
 // ── 退出与递补 ──────────────────────────────────────────────────────────
 
+/** 把一条有效报名置为已退出，并按旧规则给候补顺位补位。调用方负责校验与开事务。 */
+function withdrawCore(db, e, act, actor, extra = {}) {
+  db.run("UPDATE enrollments SET status = 'withdrawn', version = version + 1 WHERE id = ?", e.id);
+  db.audit({
+    actorId: actor.id, action: 'enroll.withdraw', targetType: 'enrollment', targetId: e.id,
+    detail: { activityId: e.activity_id, kind: e.kind, ...extra }
+  });
+
+  let backfilled = null;
+  if (e.kind === 'participant' && e.status === 'admitted') {
+    backfilled = backfillParticipant(db, e.activity_id, act);
+  }
+  // 工作人员也由系统补齐（博士 2026-12-14）：空出的岗位按候补顺位自动录取，
+  // 不需要负责人一个个去发调剂。调剂只留给系统判不了的冲突。
+  if (e.kind === 'worker' && e.status === 'admitted' && e.admitted_post_id) {
+    backfilled = backfillWorker(db, e.activity_id, act, e.admitted_post_id, e.student_id);
+  }
+
+  return { enrollmentId: e.id, status: 'withdrawn', backfilled };
+}
+
 /**
  * 退出报名/录取。参与者录取者退出后，按候补顺序自动递补一人并通知。
  * 递补时跳过已占另一身份的人，跳过依据留在备注里供本人查看（12-6）。
@@ -614,23 +635,32 @@ export function withdrawEnrollment(db, actor, input) {
     }
     ensure(['pending', 'admitted', 'waitlisted'].includes(e.status), '该报名已不处于有效状态', 409, 'INVALID_STATUS');
 
-    db.run("UPDATE enrollments SET status = 'withdrawn', version = version + 1 WHERE id = ?", enrollmentId);
-    db.audit({
-      actorId: actor.id, action: 'enroll.withdraw', targetType: 'enrollment', targetId: enrollmentId,
-      detail: { activityId: e.activity_id, kind: e.kind }
-    });
+    return withdrawCore(db, e, act, actor);
+  });
+}
 
-    let backfilled = null;
-    if (e.kind === 'participant' && e.status === 'admitted') {
-      backfilled = backfillParticipant(db, e.activity_id, act);
-    }
-    // 工作人员也由系统补齐（博士 2026-12-14）：空出的岗位按候补顺位自动录取，
-    // 不需要负责人一个个去发调剂。调剂只留给系统判不了的冲突。
-    if (e.kind === 'worker' && e.status === 'admitted' && e.admitted_post_id) {
-      backfilled = backfillWorker(db, e.activity_id, act, e.admitted_post_id, e.student_id);
+/**
+ * 学生本人取消报名（博士 2026-12-24）：
+ * 仅报名截止前可取消——工作人员按「工作人员报名截止」、参与者按「参与者报名截止」分别判定。
+ * 取消后按未报名处理：名额立即释放，活动页与「我的报名」不再显示已报名，可重新报名；
+ * 数据库保留一条 withdrawn 记录用于留底，重新报名时复用该行（applyWorker / applyParticipant 已支持）。
+ */
+export function cancelEnrollment(db, actor, input) {
+  const { enrollmentId } = input ?? {};
+  return db.tx(() => {
+    const e = db.one('SELECT * FROM enrollments WHERE id = ?', enrollmentId);
+    ensure(e, '报名记录不存在', 404, 'ENROLLMENT_NOT_FOUND');
+    ensure(e.student_id === actor.id, '只能取消自己的报名', 403, 'NOT_OWNER');
+    ensure(['pending', 'admitted', 'waitlisted'].includes(e.status),
+      '该报名已不处于有效状态，无需取消', 409, 'INVALID_STATUS');
+    const act = loadActivity(db, e.activity_id);
+
+    const deadline = effectiveEnrollmentDeadline(db, act, e.kind);
+    if (deadline !== null && Date.now() >= deadline) {
+      ensure(false, `${deadlineLabel(e.kind)}已于 ${formatSchoolTime(new Date(deadline).toISOString(), schoolOffset(db))} 截止，不能再取消报名`, 409, 'ENROLL_CLOSED');
     }
 
-    return { enrollmentId, status: 'withdrawn', backfilled };
+    return withdrawCore(db, e, act, actor, { via: 'self_cancel' });
   });
 }
 

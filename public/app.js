@@ -591,18 +591,25 @@ async function renderActivityDetail(id, message = '', isError = false) {
   const participantClosed = item.participantEnrollClosed ?? item.enrollClosed ?? false;
   const workerDeadlineText = item.workerEnrollDeadlineText ?? item.enrollDeadlineText ?? '—';
   const participantDeadlineText = item.participantEnrollDeadlineText ?? item.enrollDeadlineText ?? '—';
+  const activeEnrollments = (item.myEnrollments ?? []).filter(e => ['pending', 'admitted', 'waitlisted'].includes(e.status));
+  const kindClosed = (kind) => (kind === 'worker' ? workerClosed : participantClosed);
   let actionBlock = '';
   if (!isStudent(state.user)) {
     actionBlock = `<div class="notice">本活动不向你开放报名。</div>`;
   } else if (workerClosed && participantClosed) {
     actionBlock = `<div class="notice">工作人员报名已于 ${esc(workerDeadlineText)} 截止；参与者报名已于 ${esc(participantDeadlineText)} 截止。如果已经报名，可以在「我的报名」查看状态。</div>`;
-  } else if (item.myEnrollments?.some(e => ['pending', 'admitted', 'waitlisted'].includes(e.status))) {
-    const mineText = item.myEnrollments.filter(e => e.status === 'admitted').map(e => {
+  } else if (activeEnrollments.length) {
+    const mineText = activeEnrollments.filter(e => e.status === 'admitted').map(e => {
       const p = item.posts.find(x => x.postId === e.admittedPostId);
       return p ? `岗位「${esc(p.name)}」` : (e.kind === 'participant' ? '参与者' : '工作人员');
     }).join('、');
+    const cancelBtns = activeEnrollments.filter(e => !kindClosed(e.kind))
+      .map(e => `<button class="ghost danger enroll-cancel" data-cancel-enrollment="${e.enrollmentId}">取消报名</button>`).join('');
     actionBlock = `
-      <div class="notice">你已报名${mineText ? `：${mineText}` : ''}。点击其他岗位仍可继续报名，工作人员最多两个岗位；参与者与工作人员不能同时报名。${workerClosed ? ' 工作人员报名已截止。' : ''}${participantClosed ? ' 参与者报名已截止。' : ''}</div>`;
+      <div class="notice">
+        <div>你已报名${mineText ? `：${mineText}` : ''}。点击其他岗位仍可继续报名，工作人员最多两个岗位；参与者与工作人员不能同时报名。报名截止前可以取消报名，取消后按未报名处理，可重新报名。${workerClosed ? ' 工作人员报名已截止。' : ''}${participantClosed ? ' 参与者报名已截止。' : ''}</div>
+        ${cancelBtns ? `<div class="row" style="margin-top:8px">${cancelBtns}</div>` : ''}
+      </div>`;
   } else {
     actionBlock = `
       <h2>报名</h2>
@@ -697,12 +704,23 @@ async function renderActivityDetail(id, message = '', isError = false) {
     }
   });
 
+  // 取消报名：报名截止前可取消（后端还会按工作人员/参与者各自的截止时间再校验一次）
+  app.querySelectorAll('[data-cancel-enrollment]').forEach((btn) => btn.addEventListener('click', () => armConfirm(btn, '再点一次确认取消报名', async () => {
+    btn.disabled = true;
+    try {
+      await api(`/api/enrollments/${btn.dataset.cancelEnrollment}/withdraw`, { method: 'POST', body: {} });
+      await renderActivityDetail(id, '已取消报名，可按未报名重新报名。');
+    } catch (err) {
+      await renderActivityDetail(id, err.message, true);
+    }
+  })));
+
   // 即时抢票不再使用旧的整页报名表单；岗位按钮和参与者按钮是唯一入口。
 
 }
 
 // ── 我的报名 ────────────────────────────────────────────────────────────
-async function renderMyEnrollments() {
+async function renderMyEnrollments(message = '', isError = false) {
   const { items } = await api('/api/my/enrollments');
   const rows = items.map((it) => `
     <div class="card">
@@ -724,10 +742,24 @@ async function renderMyEnrollments() {
         </div>` : ''}
       ${it.eligibilityNote ? `<div class="tiny muted">说明：${esc(it.eligibilityNote)}</div>` : ''}
       ${it.groupLink ? `<div style="margin-top:8px">${it.groupLink.qrAttachmentId ? `<p><img src="/api/activity-group-qr/${it.groupLink.qrAttachmentId}" alt="群聊二维码" style="max-width:200px;max-height:200px"></p>` : ''}${it.groupLink.url ? `<a href="${esc(it.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a>` : ''}${it.groupLink.note ? `<div class="tiny muted">${esc(it.groupLink.note)}</div>` : ''}</div>` : ''}
+      ${['pending', 'admitted', 'waitlisted'].includes(it.status) ? (it.canCancel
+        ? `<div class="row" style="margin-top:8px;align-items:center"><button class="ghost danger enroll-cancel" data-cancel-enrollment="${it.enrollmentId}">取消报名</button><span class="tiny muted" style="line-height:2.6">${it.cancelDeadlineText ? `请在 ${esc(it.cancelDeadlineText)} 前取消` : '报名截止前可取消'}</span></div>`
+        : '<div class="tiny muted" style="margin-top:8px">报名已截止，不能取消报名。</div>') : ''}
     </div>`).join('');
 
-  app.innerHTML = layout(`<h1>我的报名</h1>${rows || '<div class="empty">还没有报名任何活动。</div>'}`, 'enrollments');
+  app.innerHTML = layout(`${notice(message, isError ? 'error' : '')}<h1>我的报名</h1>${rows || '<div class="empty">还没有报名任何活动。</div>'}`, 'enrollments');
   bindLogout();
+
+  // 取消报名：二次确认后调用；取消后该记录不再出现在「我的报名」，可重新报名。
+  app.querySelectorAll('[data-cancel-enrollment]').forEach((btn) => btn.addEventListener('click', () => armConfirm(btn, '再点一次确认取消报名', async () => {
+    btn.disabled = true;
+    try {
+      await api(`/api/enrollments/${btn.dataset.cancelEnrollment}/withdraw`, { method: 'POST', body: {} });
+      await renderMyEnrollments('已取消报名，可按未报名重新报名。');
+    } catch (err) {
+      await renderMyEnrollments(err.message, true);
+    }
+  })));
 }
 
 // ── 我的邀请 ────────────────────────────────────────────────────────────
@@ -2265,14 +2297,8 @@ async function renderManageDetail(id, message = '', isError = false, skipQrJump 
           : `<span class="badge">${esc(p.status)}</span>`}</td>
     </tr>`).join('');
 
-  // 旧预览流程不再向负责人展示；录取已在学生报名时即时完成。
-  const previewBlock = '<div class="notice">系统按学生报名先后即时录取，不需要负责人生成或公布名单。</div>';
-
-  // 旧岗位调剂流程不再向负责人展示；保留后端接口名称以维持路由兼容。
-  const inviteBlock = '<div class="notice">岗位调剂已取消。学生自主选择岗位，系统按先来先得原则即时录取。</div>';
-
   // 旧资格审核、预览公布和岗位调剂均不再向负责人提供；即时抢票结果已在报名时确定。
-  const realtimeManagementNotice = '<div class="notice">学生自主报名，系统按先来先得原则即时录取。负责人无需、也不能进行人员审核、统一录取或岗位调剂。</div>';
+  const realtimeManagementNotice = '<div class="notice">学生自主报名，系统按先来先得原则即时录取，负责人无需、也不能进行人员审核或统一录取。</div>';
 
   let reports = [];
   try { ({ items: reports } = await api(`/api/manage/activities/${id}/reports`)); } catch { reports = []; }
@@ -2345,13 +2371,6 @@ async function renderManageDetail(id, message = '', isError = false, skipQrJump 
     <table><thead><tr><th>学生</th><th>状态</th></tr></thead>
       <tbody>${participantRows || '<tr><td colspan="2" class="muted">还没有参与者报名</td></tr>'}</tbody></table>
     <p class="tiny muted">参与者按报名顺序录取，不需要核对资格，也不参与两轮分配；参与劳动不自动计劳动时，如需计入由你在下方「异常申报」里提交。</p>
-
-    <h2>报名结果</h2>
-    ${realtimeManagementNotice}
-    ${previewBlock}
-
-    <h2>岗位调剂</h2>
-    ${realtimeManagementNotice}
 
     <h2>现场签到</h2>
     <div class="card" id="checkin-zone">

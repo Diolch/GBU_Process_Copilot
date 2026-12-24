@@ -179,10 +179,11 @@ export function publicActivity(db, activityId, user) {
   };
 
   if (user) {
+    // 已取消（withdrawn）的报名按未报名处理：活动页不再把它当成「你已报名」。
     const mine = db.all(
       'SELECT * FROM enrollments WHERE activity_id = ? AND student_id = ? ORDER BY id',
       activityId, user.id
-    );
+    ).filter((row) => row.status !== 'withdrawn');
     result.myEnrollments = mine.map((row) => ({
       enrollmentId: row.id,
       kind: row.kind,
@@ -216,9 +217,13 @@ export function applyToActivity(db, user, activityId, body) {
   throw new AppError('BAD_KIND', '请选择报名类型：工作人员或参与者', 400);
 }
 
-/** 我的报名：在招募模块的结果上补群入口与待答邀请提示。 */
+/** 我的报名：在招募模块的结果上补群入口、签到状态与「取消报名」是否可用。 */
 export function myEnrollments(db, user) {
-  const items = listMyEnrollments(db, user);
+  const offset = offsetOf(db);
+  const now = Date.now();
+  const activeStatuses = new Set(['pending', 'admitted', 'waitlisted']);
+  // 已取消（withdrawn）按未报名处理：不出现在「我的报名」里。
+  const items = listMyEnrollments(db, user).filter((it) => it.status !== 'withdrawn');
   return items.map((it) => {
     // 签到状态：该学生在这项活动里的现场签到/签退（source='web'）是否有有效记录。
     // 无论是否在时间窗内都展示状态，学生能在「我的报名」里看到自己签没签到。
@@ -235,10 +240,16 @@ export function myEnrollments(db, user) {
       );
       checkin = { checkedIn: (row?.ins ?? 0) > 0, checkedOut: (row?.outs ?? 0) > 0 };
     }
+    // 取消报名：仅有效报名、且未过该身份（工作人员/参与者）的报名截止时间。
+    const act = db.one('SELECT start_at, end_at FROM activities WHERE id = ?', it.activityId);
+    const deadline = act ? effectiveEnrollmentDeadline(db, act, it.kind) : null;
+    const cancelable = activeStatuses.has(it.status) && (deadline === null || now < deadline);
     return {
       ...it,
       groupLink: it.status === 'admitted' ? groupLinkFor(db, it.activityId, it.kind) : null,
-      checkin
+      checkin,
+      canCancel: cancelable,
+      cancelDeadlineText: deadline === null ? null : formatSchoolTime(new Date(deadline).toISOString(), offset)
     };
   });
 }

@@ -190,9 +190,9 @@ const must = hash === '#/admin'
     '无 NaN 泄漏': !html.includes('NaN')
   }
   : {
-    '岗位调剂区标题': html.includes('岗位调剂'),
+    '旧报名结果与岗位调剂区块已移除': !html.includes('报名结果') && !html.includes('岗位调剂'),
+    '工作人员与参与者报名表都在': html.includes('工作人员报名（系统即时录取）') && html.includes('参与者报名（系统即时录取）'),
     '异常申报区存在': html.includes('异常申报') && html.includes('rep-submit'),
-    '存在可操作按钮或状态表': html.includes('提出调剂') || html.includes('还没有发出过调剂'),
     '无 undefined 泄漏': !html.includes('undefined'),
     '无 NaN 泄漏': !html.includes('NaN')
   };

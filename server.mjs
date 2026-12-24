@@ -50,6 +50,7 @@ import {
   saveReportDraft, loadReportDraft, clearReportDraft, lookupStudent,
   adminListUsers, setOfficePermission
 } from './modules/views.mjs';
+import { cancelEnrollment } from './modules/recruitment.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, 'public');
@@ -263,6 +264,12 @@ router.post('/api/activities/:id/apply', async (ctx) => {
 router.get('/api/my/enrollments', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   return { ok: true, items: myEnrollments(db, ctx.user) };
+});
+
+// 学生本人取消报名：仅报名截止前可取消（工作人员/参与者分别按各自截止时间判定）
+router.post('/api/enrollments/:id/withdraw', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  return { ok: true, ...cancelEnrollment(db, ctx.user, { enrollmentId: Number(ctx.params.id) }) };
 });
 
 router.get('/api/my/invitations', async (ctx) => {
