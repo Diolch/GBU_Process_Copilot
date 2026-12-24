@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GBU 劳动时平台 · 劳动教育全流程管理</title>
+  <meta name="description" content="面向高校劳动教育的全流程管理平台：活动申报与审批、实时报名、现场扫码签到、劳动时认定、学工审核与统计导出。">
+  <style>
+    :root {
+      --bg: #f6f6f4;
+      --card: #ffffff;
+      --ink: #1c1c1e;
+      --muted: #6b6b70;
+      --line: #e2e2df;
+      --accent: #2f6f4f;
+      --accent-soft: #e8f0eb;
+      --warn: #a15c00;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.75 -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+
+    /* 顶栏 */
+    .site-head {
+      position: sticky; top: 0; z-index: 10;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+    }
+    .site-head .wrap { display: flex; align-items: center; gap: 16px; min-height: 56px; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+    .brand { font-weight: 600; font-size: 17px; letter-spacing: .01em; }
+    .brand span { color: var(--accent); }
+    .site-nav { margin-left: auto; display: flex; gap: 18px; flex-wrap: wrap; font-size: 14px; }
+    .site-nav a { color: var(--muted); }
+    .site-nav a:hover { color: var(--ink); text-decoration: none; }
+
+    /* 首屏 */
+    .hero { padding: 56px 0 44px; }
+    .hero .wrap { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 44px; align-items: center; }
+    .eyebrow {
+      display: inline-block; margin: 0 0 14px;
+      padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px;
+      background: var(--card); color: var(--muted); font-size: 12px; letter-spacing: .08em;
+    }
+    h1 { margin: 0 0 18px; font-size: clamp(28px, 4.2vw, 42px); line-height: 1.28; font-weight: 650; letter-spacing: -.01em; }
+    h1 em { font-style: normal; color: var(--accent); }
+    .lead { margin: 0 0 24px; color: var(--muted); font-size: 16px; max-width: 36em; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 26px; }
+    .badge {
+      display: inline-flex; align-items: center;
+      padding: 3px 10px; border-radius: 999px; font-size: 12px;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid #cfdfd5;
+    }
+    .badge.plain { background: var(--card); color: var(--muted); border-color: var(--line); }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 9px 18px; border-radius: 8px; font-size: 14px; font-weight: 500;
+      border: 1px solid var(--accent); background: var(--accent); color: #fff;
+    }
+    .btn:hover { text-decoration: none; opacity: .92; }
+    .btn.ghost { background: var(--card); color: var(--ink); border-color: var(--line); }
+    .btn.ghost:hover { border-color: var(--muted); opacity: 1; }
+
+    .hero-shot { margin: 0; }
+    .hero-shot img {
+      display: block; width: 100%; height: auto;
+      border: 1px solid var(--line); border-radius: var(--radius);
+      box-shadow: 0 14px 36px rgba(28, 28, 30, .08);
+      background: var(--card);
+    }
+    .hero-shot figcaption { margin-top: 10px; color: var(--muted); font-size: 12px; text-align: center; }
+
+    /* 通用区块 */
+    section { padding: 34px 0; }
+    .sec-head { margin-bottom: 20px; }
+    .sec-kicker { margin: 0 0 4px; color: var(--accent); font-size: 12px; letter-spacing: .14em; font-weight: 600; }
+    h2 { margin: 0 0 8px; font-size: 24px; line-height: 1.4; font-weight: 650; }
+    .sec-desc { margin: 0; color: var(--muted); max-width: 42em; }
+
+    /* 流程卡片 */
+    .flow-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .flow-card {
+      padding: 18px 18px 16px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+    }
+    .flow-num {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; margin-bottom: 10px;
+      border-radius: 7px; background: var(--accent-soft); color: var(--accent);
+      font-size: 12px; font-weight: 700; letter-spacing: .04em;
+    }
+    .flow-card h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+    .flow-card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.7; }
+    .flow-card.wide { grid-column: span 2; }
+
+    /* 截图画廊 */
+    .shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .shot { margin: 0; }
+    .shot img {
+      display: block; width: 100%; height: auto;
+      border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+    }
+    .shot figcaption { margin-top: 8px; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+    .shot figcaption strong { color: var(--ink); font-weight: 600; }
+
+    /* 角色 */
+    .role-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .role-card { padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+    .role-card h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+    .role-card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.72; }
+
+    /* 快速开始 / 部署 */
+    .panel {
+      padding: 22px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+    }
+    pre {
+      margin: 0 0 14px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      background: #1f2321;
+      color: #e7ece8;
+      border-radius: 8px;
+      font: 13px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    }
+    pre .c { color: #9aa69f; }
+    .panel p { margin: 0 0 8px; color: var(--muted); font-size: 13.5px; }
+    .panel p:last-child { margin-bottom: 0; }
+    .panel p strong { color: var(--ink); font-weight: 600; }
+    .panel code, .inline-code {
+      padding: 1px 5px; border-radius: 4px;
+      background: #f0f0ee; color: var(--ink);
+      font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 16px; align-items: start; }
+    .deploy-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+    .deploy-list li { padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+    .deploy-list strong { display: block; margin-bottom: 2px; font-size: 14px; font-weight: 600; }
+    .deploy-list span { color: var(--muted); font-size: 13px; line-height: 1.65; }
+    .note { margin-top: 14px; padding: 12px 14px; border-left: 3px solid var(--warn); background: #fbf7ef; border-radius: 0 8px 8px 0; color: #6b4b15; font-size: 13px; line-height: 1.7; }
+    .note strong { color: #51380f; }
+
+    footer { margin-top: 26px; padding: 24px 0 34px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+    footer p { margin: 0 0 4px; }
+
+    @media (max-width: 900px) {
+      .flow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .flow-card.wide { grid-column: auto; }
+      .role-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .split { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 760px) {
+      .hero { padding: 36px 0 26px; }
+      .hero .wrap { grid-template-columns: minmax(0, 1fr); gap: 26px; }
+      .shots { grid-template-columns: minmax(0, 1fr); }
+      .site-nav { margin-left: 0; width: 100%; gap: 14px; overflow-x: auto; white-space: nowrap; padding-bottom: 2px; }
+      section { padding: 26px 0; }
+    }
+    @media (max-width: 520px) {
+      .flow-grid, .role-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-head">
+    <div class="wrap">
+      <div class="brand">劳动时<span>平台</span></div>
+      <nav class="site-nav" aria-label="页面导航">
+        <a href="#flow">核心流程</a>
+        <a href="#screens">界面实拍</a>
+        <a href="#roles">角色分工</a>
+        <a href="#start">快速开始</a>
+        <a href="#deploy">部署上线</a>
+        <a href="https://github.com/Diolch/GBU_Process_Copilot" target="_blank" rel="noopener">GitHub 仓库</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- 首屏 -->
+    <section class="hero">
+      <div class="wrap">
+        <div>
+          <p class="eyebrow">GBU 劳动时平台</p>
+          <h1>把劳动教育的每一步，<br>记成一条<em>可追溯</em>的记录。</h1>
+          <p class="lead">面向高校劳动教育的全流程管理平台。活动申报、审核发布、实时报名、现场扫码签到、劳动时认定、学工审核与统计导出，全部收在同一个站点里。</p>
+          <div class="badges">
+            <span class="badge">Node.js 22+</span>
+            <span class="badge">SQLite 单文件</span>
+            <span class="badge">零构建原生前端</span>
+            <span class="badge plain">可私有部署</span>
+          </div>
+          <div class="actions">
+            <a class="btn" href="#flow">了解功能</a>
+            <a class="btn ghost" href="https://github.com/Diolch/GBU_Process_Copilot" target="_blank" rel="noopener">获取源码</a>
+            <a class="btn ghost" href="#deploy">部署说明</a>
+          </div>
+        </div>
+        <figure class="hero-shot">
+          <img src="assets/screenshots/04-manage-qr.png" alt="负责人端现场签到二维码页面：显示动态二维码与未签到人员名单" loading="eager">
+          <figcaption>负责人端 · 现场签到二维码页（每 60 秒自动换码，实时列出未签到人员）</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 核心流程 -->
+    <section id="flow">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="sec-kicker">FEATURES</p>
+          <h2>一条完整的劳动时闭环</h2>
+          <p class="sec-desc">从一场活动的策划案开始，到学生手机里的劳动时记录为止。每个环节的操作权限、时间窗口与名额规则都由服务端统一判定。</p>
+        </div>
+        <div class="flow-grid">
+          <div class="flow-card">
+            <span class="flow-num">01</span>
+            <h3>活动申报</h3>
+            <p>负责人提交活动方案：岗位、名额、流程、安全预案与指导老师。支持草稿暂存、撤回修改与补正重提。</p>
+          </div>
+          <div class="flow-card">
+            <span class="flow-num">02</span>
+            <h3>审核与发布</h3>
+            <p>一级审核人（可搜索选择）与学工两关审批；通过后发布上线，学生端即可浏览并报名。</p>
+          </div>
+          <div class="flow-card">
+            <span class="flow-num">03</span>
+            <h3>实时报名</h3>
+            <p>点击即占名额、系统即时录取；工作人员最多两个岗位，参与者与工作人员互斥；两类报名截止时间分别配置。</p>
+          </div>
+          <div class="flow-card">
+            <span class="flow-num">04</span>
+            <h3>取消报名</h3>
+            <p>报名截止前，工作人员与参与者都可在活动详情或「我的报名」取消报名：名额立即释放，取消后按未报名处理，可重新报名。</p>
+          </div>
+          <div class="flow-card">
+            <span class="flow-num">05</span>
+            <h3>现场签到</h3>
+            <p>动态二维码每 60 秒轮换，防止截图转发代签；负责人可展示二维码并查看未签到名单，签到与签退时间窗可按活动单独调整。</p>
+          </div>
+          <div class="flow-card">
+            <span class="flow-num">06</span>
+            <h3>劳动时认定</h3>
+            <p>签到签退达标后，系统按岗位预设劳动时整理记录；漏签、加班、替班等异常由负责人提交申报（附图片佐证），学工核实。</p>
+          </div>
+          <div class="flow-card wide">
+            <span class="flow-num">07</span>
+            <h3>审核入账、统计与导出</h3>
+            <p>学工在「待我审核」批量批准后形成正式劳动时，按活动、咖啡屋、场地维护、校级统一认定四类累计，学生可在「我的劳动时」查看分类明细；学工可批量导入历史劳动时，并按条件导出 CSV / Excel 统计表。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 界面实拍 -->
+    <section id="screens">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="sec-kicker">SCREENSHOTS</p>
+          <h2>界面实拍</h2>
+          <p class="sec-desc">以下截图均取自真实运行中的平台（合成演示数据），未做界面修饰。</p>
+        </div>
+        <div class="shots">
+          <figure class="shot">
+            <img src="assets/screenshots/01-activities.png" alt="活动招募列表：分类筛选按钮与活动卡片，显示名额与两类报名截止时间" loading="lazy">
+            <figcaption><strong>活动招募</strong>：按校园劳动、场馆运营维护、社会文化实践等分类筛选；名额余量、分类标签与工作人员/参与者双截止时间一屏可见。</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="assets/screenshots/02-activity-detail.png" alt="活动详情：劳动岗位表格与报名按钮" loading="lazy">
+            <figcaption><strong>活动详情与报名</strong>：岗位职责、能力要求、预设劳动时与剩余名额；符合条件即可一键报名，点击即占名额。</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="assets/screenshots/03-my-hours.png" alt="我的劳动时：四个来源分类卡片与展开的活动参与明细" loading="lazy">
+            <figcaption><strong>我的劳动时</strong>：按活动、咖啡屋、场地维护、校级统一认定分类累计；点开分类卡片可看参与的活动、本人身份与净劳动时。</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="assets/screenshots/05-my-enrollments.png" alt="我的报名：已录取活动卡片、取消报名按钮与截止提示" loading="lazy">
+            <figcaption><strong>我的报名与取消报名</strong>：报名截止前显示「取消报名」与截止时刻；截止后明确提示不可取消。</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 角色 -->
+    <section id="roles">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="sec-kicker">ROLES</p>
+          <h2>四类角色，各管一段</h2>
+          <p class="sec-desc">权限按角色隔离并在服务端校验，不依赖前端隐藏按钮。</p>
+        </div>
+        <div class="role-grid">
+          <div class="role-card">
+            <h3>学生</h3>
+            <p>浏览与分类筛选活动；报名工作人员岗位或参与者；报名截止前取消报名；查看我的报名、站内消息与我的劳动时分类汇总。</p>
+          </div>
+          <div class="role-card">
+            <h3>活动负责人</h3>
+            <p>提交活动方案；查看岗位名额与报名名单；进入签到页展示二维码、查看未签到人员；提交异常申报。</p>
+          </div>
+          <div class="role-card">
+            <h3>审核老师</h3>
+            <p>一级审核人处理活动申请；具备学工权限的教师负责劳动时审批、异常核实、批量导入历史劳动时与导出。</p>
+          </div>
+          <div class="role-card">
+            <h3>管理员</h3>
+            <p>学生名册与教师账号导入、学工权限授予、规则配置（报名截止、发布提前量、签到时间窗上限等）；不参与劳动时审批。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 快速开始 -->
+    <section id="start">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="sec-kicker">QUICK START</p>
+          <h2>本地一步跑起来</h2>
+        </div>
+        <div class="split">
+          <div class="panel">
+            <pre><span class="c"># 需要 Node.js 22.5 及以上（使用内置 node:sqlite，无需另装数据库）</span>
+git clone https://github.com/Diolch/GBU_Process_Copilot.git
+cd GBU_Process_Copilot
+npm install
+npm start
+<span class="c"># 打开 http://localhost:3200</span></pre>
+            <p><strong>测试账号与演示数据</strong>：仓库内置统一测试库 <code>testdata/gbu-test.db</code> 与账号清单，首次启动会自动写入演示数据；测试账号的学号与口令见 <a href="https://github.com/Diolch/GBU_Process_Copilot/blob/main/testdata/%E6%B5%8B%E8%AF%95%E8%B4%A6%E5%8F%B7%E6%B8%85%E5%8D%95.md" target="_blank" rel="noopener">testdata/测试账号清单.md</a>。</p>
+            <p><strong>自检命令</strong>：<code>npm test</code> 运行单元测试，<code>npm run smoke</code> 做端到端冒烟，<code>npm run backup</code> 备份 SQLite 数据库。</p>
+          </div>
+          <div class="panel">
+            <p><strong>技术栈</strong>：Node.js 原生 ESM，零构建前端；<code>node:sqlite</code> 单文件数据库，WAL 模式；scrypt 口令哈希与会话落库；无任何外部 SaaS 依赖。</p>
+            <p><strong>目录速览</strong>：<code>server.mjs</code> 路由入口 · <code>modules/</code> 业务模块 · <code>core/</code> 数据库与鉴权 · <code>public/</code> 前端 · <code>tests/</code> 单元测试 · <code>docs/</code> 文档与部署说明 · <code>产品设计记录/</code> 需求与版面功能卡。</p>
+            <p><strong>更多文档</strong>：<a href="https://github.com/Diolch/GBU_Process_Copilot" target="_blank" rel="noopener">README</a> · <a href="./deploy.md">部署到云平台</a> · <a href="https://github.com/Diolch/GBU_Process_Copilot/tree/main/%E4%BA%A7%E5%93%81%E8%AE%BE%E8%AE%A1%E8%AE%B0%E5%BD%95" target="_blank" rel="noopener">产品设计记录</a></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 部署上线 -->
+    <section id="deploy">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="sec-kicker">DEPLOY</p>
+          <h2>部署上线</h2>
+          <p class="sec-desc">平台是单个 Node 进程加一个 SQLite 文件，任何支持 Node.js 22.5+ 的托管或服务器都能运行；仓库已附带 Render 蓝图与启动脚本，改代码 push 即自动部署。</p>
+        </div>
+        <div class="split">
+          <div class="panel">
+            <p><strong>方式一：Render 蓝图（推荐，最省事）</strong></p>
+            <p>1. 用 GitHub 账号登录 Render，选择 <code>New +</code> → <code>Blueprint</code>，连接本仓库（<code>GBU_Process_Copilot</code>）。</p>
+            <p>2. Render 自动读取仓库根目录的 <code>render.yaml</code>：Node 运行时、新加坡区域、健康检查 <code>/healthz</code>、启动命令 <code>npm run start:cloud</code>。</p>
+            <p>3. 确认创建后等待构建完成，得到 <code>https://&lt;服务名&gt;.onrender.com</code> 公网地址；首次启动会自动用 <code>testdata/gbu-test.db</code> 初始化演示库。</p>
+            <p>4. 之后每次 push 到 <code>main</code> 都会自动重新部署。</p>
+          </div>
+          <ul class="deploy-list">
+            <li><strong>免费实例：零成本演示</strong><span>不需要持久磁盘；约 15 分钟无访问会休眠，下次访问冷启动较慢，重启或重新部署后演示数据恢复为初始测试库。</span></li>
+            <li><strong>需要保留数据：Starter + 持久磁盘</strong><span>把 <code>render.yaml</code> 的 <code>plan</code> 改为 <code>starter</code>，取消注释磁盘与 <code>DB_FILE</code> / <code>UPLOAD_DIR</code>；实例按月计费，以 Render 官网价格为准。</span></li>
+            <li><strong>其它托管或自己的服务器</strong><span>设置 <code>DATA_ENV=demo</code>、<code>PORT</code>、<code>DB_FILE</code>、<code>UPLOAD_DIR</code> 后执行 <code>npm run start:cloud</code>；完整步骤见 <a href="./deploy.md">部署说明</a>。</span></li>
+          </ul>
+        </div>
+        <div class="note"><strong>公网演示提示：</strong>公开部署使用合成测试数据与公开的测试账号（含管理员测试账号），任何人登录后都可以改动数据；请勿在演示站录入真实学生信息。如需正式使用，请改用新的正式库、修改全部账号口令，并关闭测试账号说明里的公开口令。</div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>本页是项目介绍页，由 GitHub Pages 从仓库 <code>docs/</code> 目录发布；平台本体由 Node.js 运行，源码与完整文档见 <a href="https://github.com/Diolch/GBU_Process_Copilot" target="_blank" rel="noopener">GitHub 仓库</a>。</p>
+      <p>截图取自运行中的平台，数据为合成演示数据。</p>
+    </div>
+  </footer>
+</body>
+</html>

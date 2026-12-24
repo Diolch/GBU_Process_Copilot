@@ -1,0 +1,37 @@
+# Render Blueprint：https://render.com/docs/blueprint-spec
+#
+# 默认配置 = 免费实例（plan: free）+ 新加坡区域：
+#   - 无需绑定付费；约 15 分钟无访问会休眠，冷启动需等待数十秒；
+#   - 没有持久磁盘：每次重启 / 重新部署后磁盘清空，
+#     scripts/start-cloud.mjs 检测到运行库不存在会用 testdata/gbu-test.db 重新初始化（演示数据复原）；
+#   - 上传的附件、注册/报名的改动在休眠重启后会丢失，只适合公网演示。
+#
+# 如需保留数据（正式长期使用）：
+#   1. 把 plan 改成 starter（按 Render 官网计费，约 $7/月 + 磁盘存储）；
+#   2. 取消下面 disk、DB_FILE、UPLOAD_DIR 三段的注释后提交推送；
+#   3. Render 会重新部署，数据写入 /var/data 持久磁盘，休眠不会丢数据。
+services:
+  - type: web
+    name: gbu-labor-hours
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci
+    startCommand: npm run start:cloud
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_ENV
+        value: demo
+      # ---- 持久磁盘（Starter 及以上）时取消注释 ----
+      # - key: DB_FILE
+      #   value: /var/data/demo.db
+      # - key: UPLOAD_DIR
+      #   value: /var/data/uploads
+    # disk:
+    #   name: gbu-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

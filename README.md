@@ -12,12 +12,19 @@ npm start          # 启动服务（默认 http://localhost:3200）
 
 首次启动会自动初始化数据库并生成演示账号（见 `docs/演示账号说明.md`）。
 
+## 项目主页与部署
+
+- **项目介绍页（GitHub Pages）**：入口是 `docs/index.html`（界面截图在 `docs/assets/screenshots/`）；在仓库 Settings → Pages 选择 `main` 分支 `/docs` 目录即可发布，步骤见 [`docs/deploy.md`](docs/deploy.md)。
+- **真实平台部署（Node 托管）**：仓库根目录附带 [`render.yaml`](render.yaml) 蓝图与启动脚本 `scripts/start-cloud.mjs`——连接到 Render 后可一键创建；首次启动若运行库不存在，会用 `testdata/gbu-test.db` 初始化演示库。免费实例（无持久磁盘）与 Starter + 持久磁盘的差别、其它托管平台的通用环境变量，见 [`docs/deploy.md`](docs/deploy.md)。
+- GitHub Pages 只能托管静态页面，无法运行 `server.mjs`（Node + SQLite 后端），所以平台本体需要独立的 Node 托管或自己的服务器。
+
 ## 常用命令
 
 ```bash
 npm test           # 单元测试
 npm run smoke      # 端到端冒烟测试（需先启动服务）
 npm run check:render # 渲染自检
+npm run start:cloud  # 云托管入口：必要时先用演示测试库初始化运行库，再启动 server.mjs
 ```
 
 ## 目录结构

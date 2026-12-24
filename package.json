@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
+    "start:cloud": "node scripts/start-cloud.mjs",
     "test": "node --test",
     "smoke": "node scripts/smoke-http.mjs",
     "check:render": "node scripts/check-render.mjs",
