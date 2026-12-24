@@ -41,6 +41,20 @@ function nowLocal() {
 
 const shortTime = (iso) => (iso ? String(iso).slice(0, 16).replace('T', ' ') : '—');
 
+/** 工作人员/参与者两项报名截止的摘要（兼容旧接口只返回单一字段的情况）。 */
+function enrollDeadlineSummary(x) {
+  const wClosed = x.workerEnrollClosed ?? x.enrollClosed ?? false;
+  const pClosed = x.participantEnrollClosed ?? x.enrollClosed ?? false;
+  const wText = x.workerEnrollDeadlineText ?? x.enrollDeadlineText ?? '—';
+  const pText = x.participantEnrollDeadlineText ?? x.enrollDeadlineText ?? '—';
+  const wHours = x.workerEnrollDeadlineHours ?? x.enrollDeadlineHours ?? null;
+  const pHours = x.participantEnrollDeadlineHours ?? x.enrollDeadlineHours ?? null;
+  const one = (label, closed, text, hours) => `${label}报名${closed
+    ? '已截止'
+    : `截止 ${text}${hours !== null && hours !== undefined ? `（开始前 ${hours} 小时）` : ''}`}`;
+  return `${one('工作人员', wClosed, wText, wHours)} · ${one('参与者', pClosed, pText, pHours)}`;
+}
+
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /**
@@ -114,6 +128,8 @@ async function api(path, { method = 'GET', body } = {}) {
 const isAdmin = (u) => u.roles.includes('admin');
 const canReviewUser = (u) => u.roles.includes('reviewer') || u.roles.includes('office');
 const isStudent = (u) => u.roles.includes('student');
+// 学工权限只对教师账号生效；批量导入劳动时等入口仅这类账号可见
+const isOfficeTeacher = (u) => u.roleType === 'teacher' && u.roles.includes('office');
 // 教学人员（可申报活动）：teacher / reviewer / office。管理员单独走管理台，不申报、不负责、不审核。
 const isTeachingStaff = (u) => ['teacher', 'reviewer', 'office'].some(role => u.roles.includes(role));
 const isReviewExempt = (u) => u.roles.includes('office') || isAdmin(u);
@@ -126,6 +142,7 @@ function navItems(u) {
   } else if (canReviewUser(u)) {
     items.push(['#/reviews', '待我审核', 'reviews']);
     if (u.roles.includes('office')) items.push(['#/export', '劳动时导出', 'export']);
+    if (isOfficeTeacher(u)) items.push(['#/hours-import', '批量导入劳动时', 'hours-import']);
     items.push(['#/activities', '活动浏览', 'activities']);
   } else {
     items.push(['#/activities', '活动', 'activities']);
@@ -154,6 +171,7 @@ function routeAllowed(parts, u) {
   const top = parts[0] ?? '';
   if (top === 'admin') return isAdmin(u);
   if (top === 'export') return isAdmin(u) || u.roles.includes('office');
+  if (top === 'hours-import') return isOfficeTeacher(u);
   if (top === 'reviews') return canReviewUser(u);
   // 异常申报详情：学工也要能看（在「待我审核」里点进去处理），管理员当然能看。
   if (top === 'report') return canReviewUser(u) || isAdmin(u);
@@ -483,11 +501,12 @@ async function renderActivities() {
         </div>
         <div class="muted">${esc(a.timeText ?? `${a.startText} – ${a.endText}`)}</div>
         <div class="muted">${esc(a.place)}${a.placeNote ? `（${esc(a.placeNote)}）` : ''}</div>
+        <div class="tiny muted">${esc(enrollDeadlineSummary(a))}</div>
         <div class="tiny" data-recruitment-countdown ${a.recruitmentStopped ? 'hidden' : ''}>${a.recruitmentStopped ? '' : `剩余 ${esc(a.recruitmentRemainingMinutes)} 分钟`}</div>
         <div class="row" style="margin-top:8px">
           <span class="badge">${esc(a.categoryCode ? categoryName(a.categoryCode) : '未分类')}</span>
-          <span class="badge">参与者 ${a.participant.admitted}/${a.participant.capacity} · 余 ${a.participant.remaining}</span>
-          <span class="badge">工作人员 ${a.worker.admitted}/${a.worker.capacity} · 余 ${a.worker.remaining}</span>
+          <span class="badge">参与者 ${a.participant.admitted}/${a.participant.capacity} · ${a.participantRecruitmentStopped ? (a.participantEnrollClosed ? '报名已截止' : '名额已满') : `余 ${a.participant.remaining}`}</span>
+          <span class="badge">工作人员 ${a.worker.admitted}/${a.worker.capacity} · ${a.workerRecruitmentStopped ? (a.workerEnrollClosed ? '报名已截止' : '名额已满') : `余 ${a.worker.remaining}`}</span>
         </div>
         ${a.posterUrl ? `<p><a href="#/activities/${a.activityId}" class="button ghost" data-recruitment-link>${a.recruitmentStopped ? '查看活动' : '查看报名'}</a></p></div>` : ''}
       </div>`).join('');
@@ -508,6 +527,7 @@ async function renderActivities() {
     if (!list.isConnected) return;
     const now = Date.now();
     let next = Infinity;
+    let reload = false;
     for (const card of list.querySelectorAll('[data-recruitment-end]')) {
       const end = Date.parse(card.dataset.recruitmentEnd);
       if (end <= now) { card.remove(); continue; }
@@ -518,17 +538,15 @@ async function renderActivities() {
       if (!Number.isFinite(until)) { countdown.hidden = true; continue; }
       const left = until - now;
       if (left <= 0) {
-        const status = card.querySelector('[data-recruitment-status]');
-        status.textContent = '停止招募';
-        status.classList.replace('ok', 'warn');
+        // 工作人员/参与者截止时间分开后，一类到点只重画列表取最新状态，不能把整场标成停止招募
         countdown.hidden = true;
-        const link = card.querySelector('[data-recruitment-link]');
-        if (link) link.textContent = '查看活动';
+        reload = true;
       } else {
         countdown.textContent = `剩余 ${Math.ceil(left / 60000)} 分钟`;
         next = Math.min(next, left % 60000 || 60000);
       }
     }
+    if (reload) { renderActivities(); return; }
     if (!list.firstElementChild) list.innerHTML = `<div class="empty">${emptyText}</div>`;
     if (Number.isFinite(next)) recruitmentTimer = setTimeout(update, Math.min(next, 60000));
   };
@@ -569,24 +587,29 @@ async function renderActivityDetail(id, message = '', isError = false) {
       <td>${p.remaining}/${p.capacity}</td>
     </tr>`).join('');
 
+  const workerClosed = item.workerEnrollClosed ?? item.enrollClosed ?? false;
+  const participantClosed = item.participantEnrollClosed ?? item.enrollClosed ?? false;
+  const workerDeadlineText = item.workerEnrollDeadlineText ?? item.enrollDeadlineText ?? '—';
+  const participantDeadlineText = item.participantEnrollDeadlineText ?? item.enrollDeadlineText ?? '—';
   let actionBlock = '';
   if (!isStudent(state.user)) {
     actionBlock = `<div class="notice">本活动不向你开放报名。</div>`;
-  } else if (item.enrollClosed) {
-    actionBlock = `<div class="notice">报名已于 ${esc(item.enrollDeadlineText)} 截止。如果已经报名，可以在「我的报名」查看状态。</div>`;
+  } else if (workerClosed && participantClosed) {
+    actionBlock = `<div class="notice">工作人员报名已于 ${esc(workerDeadlineText)} 截止；参与者报名已于 ${esc(participantDeadlineText)} 截止。如果已经报名，可以在「我的报名」查看状态。</div>`;
   } else if (item.myEnrollments?.some(e => ['pending', 'admitted', 'waitlisted'].includes(e.status))) {
     const mineText = item.myEnrollments.filter(e => e.status === 'admitted').map(e => {
       const p = item.posts.find(x => x.postId === e.admittedPostId);
       return p ? `岗位「${esc(p.name)}」` : (e.kind === 'participant' ? '参与者' : '工作人员');
     }).join('、');
     actionBlock = `
-      <div class="notice">你已报名${mineText ? `：${mineText}` : ''}。点击其他岗位仍可继续报名，工作人员最多两个岗位；参与者与工作人员不能同时报名。</div>`;
+      <div class="notice">你已报名${mineText ? `：${mineText}` : ''}。点击其他岗位仍可继续报名，工作人员最多两个岗位；参与者与工作人员不能同时报名。${workerClosed ? ' 工作人员报名已截止。' : ''}${participantClosed ? ' 参与者报名已截止。' : ''}</div>`;
   } else {
     actionBlock = `
       <h2>报名</h2>
       <div class="card">
         <p>点击下方按钮即可立即占用名额。工作人员最多报名两个岗位，参与者与工作人员只能二选一。</p>
-        ${item.participant.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'worker' && e.status === 'admitted') ? '<button id="participant-apply">报名参与者</button>' : ''}
+        ${!workerClosed && !participantClosed ? '' : `<div class="notice">${workerClosed ? `工作人员报名已于 ${esc(workerDeadlineText)} 截止。` : ''}${participantClosed ? `参与者报名已于 ${esc(participantDeadlineText)} 截止。` : ''}</div>`}
+        ${!participantClosed && item.participant.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'worker' && e.status === 'admitted') ? '<button id="participant-apply">报名参与者</button>' : ''}
       </div>`;
   }
 
@@ -599,10 +622,8 @@ async function renderActivityDetail(id, message = '', isError = false) {
     <div class="card">
       <div><strong>${esc(item.timeText ?? `${item.startText} – ${item.endText}`)}</strong></div>
       <div>场地：${esc(item.place)}${item.placeNote ? ` <span class="muted">（${esc(item.placeNote)}）</span>` : ''}</div>
-      <div class="tiny ${item.enrollClosed ? 'muted' : ''}" style="margin-top:6px">
-        ${item.enrollClosed
-          ? `报名已于 ${esc(item.enrollDeadlineText)} 截止`
-          : `报名截止：${esc(item.enrollDeadlineText)}${item.enrollDeadlineHours !== null ? `（活动开始前 ${esc(item.enrollDeadlineHours)} 小时）` : ''}`}
+      <div class="tiny muted" style="margin-top:6px">
+        ${esc(enrollDeadlineSummary(item))}
       </div>
       <div class="row" style="margin-top:8px">
         <span class="badge">参与者 ${item.participant.admitted}/${item.participant.capacity}，余 ${item.participant.remaining}</span>
@@ -637,7 +658,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
           <td>${esc(p.duties ?? '—')}<div class="tiny muted">能力要求：${p.requirements ? esc(p.requirements) : '不限'}</div></td>
           <td>${hoursText(p.presetMinutes ?? p.preset_minutes)}</td>
           <td>${p.remaining}/${p.capacity}</td>
-          <td>${enrolled ? '<span class="badge ok">已报名</span>' : isStudent(state.user) && !item.enrollClosed && p.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'participant' && e.status === 'admitted') ? `<button class="post-apply" data-post-id="${p.postId}">报名</button>` : '<span class="muted">不可报名</span>'}</td>
+          <td>${enrolled ? '<span class="badge ok">已报名</span>' : isStudent(state.user) && !workerClosed && p.remaining > 0 && !item.myEnrollments?.some(e => e.kind === 'participant' && e.status === 'admitted') ? `<button class="post-apply" data-post-id="${p.postId}">报名</button>` : '<span class="muted">不可报名</span>'}</td>
         </tr>`;
       }).join('') : '<tr><td colspan="5" class="muted">未设置岗位</td></tr>'}</tbody>
     </table>
@@ -1498,10 +1519,10 @@ async function renderApplicationDetail(id, message = '', isError = false) {
         <span class="tiny muted">方案版本 ${esc(item.planVersion ?? '—')} · 更新于 ${shortTime(item.updatedAt)}</span>
       </div>
       <div class="tiny muted" style="margin-top:8px">${esc(STAGE_NEXT[item.stage] ?? '')}</div>
+      <div class="tiny muted" style="margin-top:8px">${item.activity ? esc(enrollDeadlineSummary(item.activity)) : ''}</div>
       ${(item.activity?.enrollDeadlineText ?? item.plannedEnrollDeadlineText) ? `
         <div class="tiny muted" style="margin-top:4px">
-          报名截止：${esc(item.activity?.enrollDeadlineText ?? item.plannedEnrollDeadlineText)}
-          · 改期截止：${esc(item.activity?.reviseDeadlineText ?? item.plannedReviseDeadlineText ?? '—')}
+          ${item.activity ? '' : `报名截止：${esc(item.plannedEnrollDeadlineText)} · `}改期截止：${esc(item.activity?.reviseDeadlineText ?? item.plannedReviseDeadlineText ?? '—')}
           <span class="muted">（此后不能再改时间地点，但报名仍开放）</span>
         </div>` : ''}
     </div>
@@ -2174,7 +2195,7 @@ async function renderManageList(message = '', isError = false) {
         <span class="badge ${a.status === 'published' ? 'ok' : 'warn'}">${a.status === 'published' ? '已发布' : a.status === 'suspended' ? '修改中（暂停展示）' : a.status}</span>
       </div>
       <div class="muted">${esc(a.timeText)} · ${esc(a.place)}</div>
-      <div class="tiny muted">${a.enrollClosed ? '报名已截止' : `报名截止 ${esc(a.enrollDeadlineText)}`}</div>
+      <div class="tiny muted">${esc(enrollDeadlineSummary(a))}</div>
       <div class="row" style="margin-top:8px">
         <span class="badge">工作人员 待处理 ${a.workerPending} · 已录 ${a.workerAdmitted}</span>
         <span class="badge">参与者 已录 ${a.participantAdmitted}</span>
@@ -2304,7 +2325,7 @@ async function renderManageDetail(id, message = '', isError = false, skipQrJump 
     <h1>${esc(item.title)}</h1>
     <div class="card">
       <div><strong>${esc(item.timeText)}</strong> · ${esc(item.place)}</div>
-      <div class="tiny muted" style="margin-top:4px">${item.enrollClosed ? '报名已截止' : `报名截止 ${esc(item.enrollDeadlineText)}`}</div>
+      <div class="tiny muted" style="margin-top:4px">${esc(enrollDeadlineSummary(item))}</div>
       <div class="row" style="margin-top:8px">
         <span class="badge">工作人员 待处理 ${item.workers.filter((w) => w.status === 'pending').length}</span>
         <span class="badge">参与者已录 ${item.participants.filter((p) => p.status === 'admitted').length}</span>
@@ -2785,6 +2806,58 @@ async function renderAdminUsers(scope = 'all', message = '', isError = false) {
 }
 
 // ── 管理台 ──────────────────────────────────────────────────────────────
+// ── 学工专属：批量导入劳动时（独立导航入口，仅学工权限教师可见） ──────
+async function renderHoursImport() {
+  app.innerHTML = layout(`
+    <h1>批量导入劳动时</h1>
+    <p class="muted">补录已核实的过往劳动时，导入后直接形成正式记录，不用于活动结束后的学工审核。同一活动名称、日期和学号不会重复导入；任一行有误则整份不写入。单次最多 5000 人。</p>
+    <div class="card">
+      <label for="hours-title">活动名称</label><input id="hours-title" maxlength="120">
+      <label for="hours-date">活动日期</label><input id="hours-date" type="date">
+      <label for="hours-value">每人劳动时（小时）</label><input id="hours-value" type="number" min="0.01" max="24" step="any">
+      <label for="hours-file">名单 CSV 文件</label><input id="hours-file" type="file" accept=".csv,text/csv">
+      <div id="hours-encoding" class="tiny muted"></div>
+      <label for="hours-text">或粘贴名单（学号、姓名、年级）</label>
+      <textarea id="hours-text" rows="5" placeholder="学号,姓名,年级&#10;20260001,张三,2026级"></textarea>
+      <button id="hours-import">导入劳动时</button>
+      <div id="hours-result" style="margin-top:12px" role="status" aria-live="polite"></div>
+    </div>
+  `, 'hours-import');
+  bindLogout();
+
+  const hoursTextEl = document.getElementById('hours-text');
+  const hoursResult = document.getElementById('hours-result');
+  const hoursButton = document.getElementById('hours-import');
+  document.getElementById('hours-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const result = await readTableFile(file);
+      if (result.kind === 'xlsx') throw new Error('劳动时名单请使用 CSV 文件或粘贴文本。');
+      hoursTextEl.value = result.text;
+      document.getElementById('hours-encoding').textContent = `已读入 ${result.label}`;
+    } catch (err) {
+      document.getElementById('hours-encoding').textContent = err.message;
+    }
+  });
+  hoursButton?.addEventListener('click', () => armConfirm(hoursButton, '再点一次确认导入', async () => {
+    hoursButton.disabled = true;
+    try {
+      const result = await api('/api/admin/hours/import', { method: 'POST', body: {
+        title: document.getElementById('hours-title').value.trim(),
+        workDate: document.getElementById('hours-date').value,
+        hours: document.getElementById('hours-value').value,
+        text: hoursTextEl.value
+      } });
+      hoursResult.innerHTML = result.errors?.length
+        ? `<div class="notice error">整份未导入，请修正以下问题。</div><table><thead><tr><th>行号</th><th>学号</th><th>原因</th></tr></thead><tbody>${result.errors.map(e => `<tr><td>${esc(e.line)}</td><td>${esc(e.studentNo)}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table>`
+        : `<div class="notice">导入完成：共 ${result.total} 人，新增 ${result.recorded} 条，跳过已有记录 ${result.total - result.recorded} 条。</div>`;
+    } catch (err) {
+      hoursResult.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+    } finally { hoursButton.disabled = false; }
+  }));
+}
+
 async function renderAdmin(message = '', isError = false) {
   let data;
   try {
@@ -2817,7 +2890,8 @@ async function renderAdmin(message = '', isError = false) {
   // 管理台只展示有明确日常管理价值、且当前代码确实读取的规则。
   // 其余规则保留后台兼容，但不在管理员页面造成误导。
   const adminEditableRuleKeys = new Set([
-    'enrollment.close_hours_before_start',
+    'enrollment.worker_close_hours_before_start',
+    'enrollment.participant_close_hours_before_start',
     'activity.publish_minimum_lead_minutes',
     'activity.revise_deadline_hours',
     'activity.cancel_deadline_hours',
@@ -2830,7 +2904,8 @@ async function renderAdmin(message = '', isError = false) {
     'school.timezone_offset'
   ]);
   const ruleHints = {
-    'enrollment.close_hours_before_start': '例如填 2，学生可报名到活动开始前 2 小时；只影响之后的报名，不撤销已录取名额。',
+    'enrollment.worker_close_hours_before_start': '例如填 24，学生可在活动开始前 24 小时前报名工作人员岗位；到点后不能再报名工作人员，不影响参与者报名。',
+    'enrollment.participant_close_hours_before_start': '例如填 2，学生可报名参与者到活动开始前 2 小时；与工作人员截止分别生效，只影响之后的报名。',
     'activity.publish_minimum_lead_minutes': '发布时到报名截止至少保留这么多分钟；例如填 30，时间不足则不能发布。',
     'academic_year.start_month': '与起始日共同决定新生成记录的学年归属，不改写已有正式记录。',
     'academic_year.start_day': '例如起始月填 9、起始日填 1，则每年 9 月 1 日开始新学年。',
@@ -2922,20 +2997,6 @@ async function renderAdmin(message = '', isError = false) {
         <button id="teacher-import">导入老师</button>
       </div>
       <div id="teacher-result" style="margin-top:12px"></div>
-    </div>
-
-    <h2>批量导入劳动时</h2>
-    <div class="card">
-      <p class="muted">补录已核实的过往劳动时，导入后直接形成正式记录，不用于活动结束后的学工审核。同一活动名称、日期和学号不会重复导入；任一行有误则整份不写入。单次最多 5000 人。</p>
-      <label for="hours-title">活动名称</label><input id="hours-title" maxlength="120">
-      <label for="hours-date">活动日期</label><input id="hours-date" type="date">
-      <label for="hours-value">每人劳动时（小时）</label><input id="hours-value" type="number" min="0.01" max="24" step="any">
-      <label for="hours-file">名单 CSV 文件</label><input id="hours-file" type="file" accept=".csv,text/csv">
-      <div id="hours-encoding" class="tiny muted"></div>
-      <label for="hours-text">或粘贴名单（学号、姓名、年级）</label>
-      <textarea id="hours-text" rows="5" placeholder="学号,姓名,年级&#10;20240004,张三,2024级"></textarea>
-      <button id="hours-import">导入劳动时</button>
-      <div id="hours-result" style="margin-top:12px" role="status" aria-live="polite"></div>
     </div>
 
     <h2>规则配置</h2>
@@ -3080,54 +3141,24 @@ async function renderAdmin(message = '', isError = false) {
   const tImBtn = document.getElementById('teacher-import');
   if (tImBtn) tImBtn.addEventListener('click', () => armConfirm(tImBtn, '再点一次导入', () => postTeacher(false)));
 
-  // ── 批量导入劳动时：复用 CSV 解码，整份校验及幂等由 records 服务保证 ──
-  const hoursTextEl = document.getElementById('hours-text');
-  const hoursResult = document.getElementById('hours-result');
-  const hoursButton = document.getElementById('hours-import');
-  document.getElementById('hours-file')?.addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const result = await readTableFile(file);
-      if (result.kind === 'xlsx') throw new Error('劳动时名单请使用 CSV 文件或粘贴文本。');
-      hoursTextEl.value = result.text;
-      document.getElementById('hours-encoding').textContent = `已读入 ${result.label}`;
-    } catch (err) {
-      document.getElementById('hours-encoding').textContent = err.message;
-    }
-  });
-  hoursButton?.addEventListener('click', () => armConfirm(hoursButton, '再点一次确认导入', async () => {
-    hoursButton.disabled = true;
-    try {
-      const result = await api('/api/admin/hours/import', { method: 'POST', body: {
-        title: document.getElementById('hours-title').value.trim(),
-        workDate: document.getElementById('hours-date').value,
-        hours: document.getElementById('hours-value').value,
-        text: hoursTextEl.value
-      } });
-      hoursResult.innerHTML = result.errors?.length
-        ? `<div class="notice error">整份未导入，请修正以下问题。</div><table><thead><tr><th>行号</th><th>学号</th><th>原因</th></tr></thead><tbody>${result.errors.map(e => `<tr><td>${esc(e.line)}</td><td>${esc(e.studentNo)}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table>`
-        : `<div class="notice">导入完成：共 ${result.total} 人，新增 ${result.recorded} 条，跳过已有记录 ${result.total - result.recorded} 条。</div>`;
-    } catch (err) {
-      hoursResult.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
-    } finally { hoursButton.disabled = false; }
-  }));
-
   // ── 规则配置：按类型取值，改完整页重画（值变了别处也要跟着更新） ──
-  app.querySelectorAll('[data-rule-save]').forEach((btn) => btn.addEventListener('click', async () => {
+  // 保存前保留二次确认：第一次点只改成确认文案，再点一次才真正提交。
+  app.querySelectorAll('[data-rule-save]').forEach((btn) => btn.addEventListener('click', () => {
     const key = btn.dataset.ruleSave;
-    const el = app.querySelector(`[data-rule-input="${key}"]`);
-    if (!el) return;
     const rule = rules.find((r) => r.key === key);
-    let value = el.value;
-    if (rule?.type === 'boolean') value = value === 'true';
-    else if (value === '') value = null;  // 清空 = 回到「未设定」，不是空字符串
-    try {
-      const r = await api('/api/admin/rules/update', { method: 'POST', body: { key, value } });
-      await renderAdmin(`已保存：${rule?.label ?? key} = ${r.valueText}。`);
-    } catch (err) {
-      await renderAdmin(err.message, true);
-    }
+    armConfirm(btn, '再点一次确认保存', async () => {
+      const el = app.querySelector(`[data-rule-input="${key}"]`);
+      if (!el) return;
+      let value = el.value;
+      if (rule?.type === 'boolean') value = value === 'true';
+      else if (value === '') value = null;  // 清空 = 回到「未设定」，不是空字符串
+      try {
+        const r = await api('/api/admin/rules/update', { method: 'POST', body: { key, value } });
+        await renderAdmin(`已保存：${rule?.label ?? key} = ${r.valueText}。`);
+      } catch (err) {
+        await renderAdmin(err.message, true);
+      }
+    });
   }));
 
   app.querySelectorAll('[data-rule-reset]').forEach((btn) => btn.addEventListener('click', () => {
@@ -3373,6 +3404,7 @@ async function render() {
 
   try {
     if (parts[0] === 'export') await renderExport();
+    else if (parts[0] === 'hours-import') await renderHoursImport();
     else if (parts[0] === 'admin' && parts[1] === 'reports' && parts[2]) await renderAdminReport(Number(parts[2]));
     else if (parts[0] === 'report' && parts[1]) await renderAdminReport(Number(parts[1]));
     else if (parts[0] === 'admin' && parts[1] === 'users') await renderAdminUsers(parts[2] ?? 'all');

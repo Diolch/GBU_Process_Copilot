@@ -30,26 +30,33 @@ function schoolOffset(db) {
   return typeof v === 'string' && v ? v : DEFAULT_TZ_OFFSET;
 }
 
-/** 报名截止：活动开始前 N 小时。N 来自规则，未确认时不设限制。 */
-export function enrollmentDeadline(db, act) {
-  const hours = db.rule('enrollment.close_hours_before_start');
+/** 报名截止：按报名身份（worker / participant）分别读规则，活动开始前 N 小时。
+ *  N 来自规则，未确认（非非负整数）时该类报名不设限制。 */
+export function enrollmentDeadline(db, act, kind = 'participant') {
+  const hours = kind === 'worker'
+    ? db.rule('enrollment.worker_close_hours_before_start')
+    : db.rule('enrollment.participant_close_hours_before_start');
   if (!Number.isInteger(hours) || hours < 0) return null;
   const startMs = parseSchoolTime(act.start_at);
   if (Number.isNaN(startMs)) return null;
   return startMs - hours * HOUR;
 }
 
-export function effectiveEnrollmentDeadline(db, act) {
-  const configured = enrollmentDeadline(db, act);
+export function effectiveEnrollmentDeadline(db, act, kind = 'participant') {
+  const configured = enrollmentDeadline(db, act, kind);
   const end = parseSchoolTime(act.end_at, schoolOffset(db));
   return Number.isFinite(end) ? Math.min(configured ?? end, end) : configured;
 }
 
-function assertOpenForEnroll(db, act) {
+function deadlineLabel(kind) {
+  return kind === 'worker' ? '工作人员报名' : '参与者报名';
+}
+
+function assertOpenForEnroll(db, act, kind = 'participant') {
   ensure(act.status === 'published', `活动当前状态是「${act.status}」，不能报名`, 409, 'NOT_OPEN');
-  const deadline = effectiveEnrollmentDeadline(db, act);
+  const deadline = effectiveEnrollmentDeadline(db, act, kind);
   if (deadline !== null && Date.now() >= deadline) {
-    ensure(false, `报名已于 ${formatSchoolTime(new Date(deadline).toISOString(), schoolOffset(db))} 截止`, 409, 'ENROLL_CLOSED');
+    ensure(false, `${deadlineLabel(kind)}已于 ${formatSchoolTime(new Date(deadline).toISOString(), schoolOffset(db))} 截止`, 409, 'ENROLL_CLOSED');
   }
 }
 
@@ -132,7 +139,10 @@ export function activityStats(db, activityId, at = nowIso()) {
     workerApplied,
     workerSeats,
     posts,
-    deadline: enrollmentDeadline(db, act)
+    deadline: {
+      worker: enrollmentDeadline(db, act, 'worker'),
+      participant: enrollmentDeadline(db, act, 'participant')
+    }
   };
 }
 
@@ -144,7 +154,7 @@ export function applyWorker(db, actor, input) {
   const postId = input?.postId ?? input?.firstPostId;
   return db.tx(() => {
     const act = loadActivity(db, activityId);
-    assertOpenForEnroll(db, act);
+    assertOpenForEnroll(db, act, 'worker');
     const post = assertPostOfActivity(db, activityId, Number(postId), '岗位');
     ensure(post, '请选择岗位');
     const seat = admittedSeat(db, activityId, actor.id);
@@ -195,7 +205,7 @@ export function applyWorkerLegacy(db, actor, input) {
   const { activityId, firstPostId, secondPostId = null, experience = null } = input ?? {};
   return db.tx(() => {
     const act = loadActivity(db, activityId);
-    assertOpenForEnroll(db, act);
+    assertOpenForEnroll(db, act, 'worker');
 
     const first = assertPostOfActivity(db, activityId, firstPostId, '第一志愿');
     ensure(first, '第一志愿为必选');
@@ -251,7 +261,7 @@ export function applyParticipant(db, actor, input) {
   const { activityId } = input ?? {};
   return db.tx(() => {
     const act = loadActivity(db, activityId);
-    assertOpenForEnroll(db, act);
+    assertOpenForEnroll(db, act, 'participant');
     ensure((act.participant_capacity ?? 0) > 0, '本活动未开放参与者报名', 409, 'NOT_APPLICABLE');
 
     const seat = admittedSeat(db, activityId, actor.id);

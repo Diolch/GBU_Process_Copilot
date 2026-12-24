@@ -239,11 +239,15 @@ function validatePublishable(db, payload, offset) {
 
   const minimumMinutes = db.rule('activity.publish_minimum_lead_minutes');
   if (Number.isInteger(minimumMinutes) && minimumMinutes >= 0) {
-    const enrollmentHours = db.rule('enrollment.close_hours_before_start');
+    const workerHours = db.rule('enrollment.worker_close_hours_before_start');
+    const participantHours = db.rule('enrollment.participant_close_hours_before_start');
     const startMs = parseSchoolTime(startUtc, offset);
-    const deadlineMs = Number.isInteger(enrollmentHours) && enrollmentHours >= 0
-      ? startMs - enrollmentHours * 3600_000
-      : parseSchoolTime(endUtc, offset);
+    const endMs = parseSchoolTime(endUtc, offset);
+    const deadlineOf = (hours) => Number.isInteger(hours) && hours >= 0
+      ? startMs - hours * 3600_000
+      : endMs;
+    // 两类报名都要满足最短提前量：取更早的那个截止时刻比较即可
+    const deadlineMs = Math.min(deadlineOf(workerHours), deadlineOf(participantHours));
     const remainingMinutes = (deadlineMs - Date.now()) / 60_000;
     ensure(remainingMinutes >= minimumMinutes,
       `距离报名截止仅剩 ${Math.max(0, Math.floor(remainingMinutes))} 分钟，少于发布所需的最短提前量 ${minimumMinutes} 分钟，暂不能发布`,

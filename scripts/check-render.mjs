@@ -146,7 +146,7 @@ const must = hash === '#/admin'
     '名册导入区存在': html.includes('名册导入') && html.includes('roster-import'),
     '管理员无异常审核区': !html.includes('待核实的异常申报'),
     '管理员无参与记录操作': !html.includes('rec-generate'),
-    '管理员保留批量导入劳动时': html.includes('hours-import') && html.includes('hours-text'),
+    '管理员不再有批量导入劳动时入口': !html.includes('hours-import') && !html.includes('hours-text'),
     '老师账号导入区存在': html.includes('老师账号导入') && html.includes('teacher-import'),
     '管理员无劳动时导出': !html.includes('ex-grade'),
     '规则配置区存在': html.includes('规则配置') && html.includes('data-rule-save='),

@@ -51,8 +51,17 @@ export function listPublic(db) {
     const stats = activityStats(db, r.id, at);
     const participantRemaining = Math.max(0, stats.participantRemaining);
     const workerRemaining = stats.posts.reduce((n, p) => n + Math.max(0, p.remaining), 0);
-    const deadline = effectiveEnrollmentDeadline(db, r);
-    const stopped = (participantRemaining === 0 && workerRemaining === 0) || (deadline !== null && now >= deadline);
+    const workerDeadline = effectiveEnrollmentDeadline(db, r, 'worker');
+    const participantDeadline = effectiveEnrollmentDeadline(db, r, 'participant');
+    const workerClosed = workerDeadline !== null && now >= workerDeadline;
+    const participantClosed = participantDeadline !== null && now >= participantDeadline;
+    const workerStopped = workerRemaining === 0 || workerClosed;
+    const participantStopped = participantRemaining === 0 || participantClosed;
+    const stopped = workerStopped && participantStopped;
+    const nextDeadlines = [];
+    if (!workerStopped && workerDeadline !== null) nextDeadlines.push(workerDeadline);
+    if (!participantStopped && participantDeadline !== null) nextDeadlines.push(participantDeadline);
+    const nextDeadline = nextDeadlines.length ? Math.min(...nextDeadlines) : null;
     return {
       activityId: r.id,
       posterUrl: publicPosterRow(db, r.id, at) ? `/api/activities/${r.id}/poster` : null,
@@ -67,8 +76,10 @@ export function listPublic(db) {
       ...enrollInfo(db, r.start_at, offset, r.end_at, now),
       recruitmentStopped: stopped,
       recruitmentStatus: stopped ? '停止招募' : '正在招募',
-      recruitmentUntil: deadline === null ? null : new Date(deadline).toISOString(),
-      recruitmentRemainingMinutes: stopped || deadline === null ? null : Math.ceil((deadline - now) / 60000),
+      workerRecruitmentStopped: workerStopped,
+      participantRecruitmentStopped: participantStopped,
+      recruitmentUntil: nextDeadline === null ? null : new Date(nextDeadline).toISOString(),
+      recruitmentRemainingMinutes: stopped || nextDeadline === null ? null : Math.ceil((nextDeadline - now) / 60000),
       participant: {
         capacity: stats.participantCapacity,
         admitted: stats.participantAdmitted,
@@ -83,25 +94,41 @@ export function listPublic(db) {
   });
 }
 
-/**
- * 报名截止的对外说明。
- * 截止时点来自规则表 enrollment.close_hours_before_start，不是写死的数字；
- * 必须显示给学生看——否则「为什么报不了名」只能靠猜。
- */
-function enrollInfo(db, startAt, offset, endAt, now = Date.now()) {
-  const hours = db.rule('enrollment.close_hours_before_start');
-  const deadline = effectiveEnrollmentDeadline(db, { start_at: startAt, end_at: endAt });
+/** 单一报名身份的截止信息（工作人员、参与者各读各的规则）。 */
+function kindEnrollInfo(db, startAt, endAt, offset, now, kind) {
+  const hours = kind === 'worker'
+    ? db.rule('enrollment.worker_close_hours_before_start')
+    : db.rule('enrollment.participant_close_hours_before_start');
+  const deadline = effectiveEnrollmentDeadline(db, { start_at: startAt, end_at: endAt }, kind);
   if (deadline === null) {
-    return {
-      enrollDeadlineText: '不设报名截止（按活动开始时间为准）',
-      enrollDeadlineHours: null,
-      enrollClosed: false
-    };
+    return { text: '不设报名截止（按活动开始时间为准）', hours: null, closed: false, deadline: null };
   }
   return {
-    enrollDeadlineText: formatSchoolTime(new Date(deadline).toISOString(), offset),
-    enrollDeadlineHours: Number.isInteger(hours) ? hours : null,
-    enrollClosed: now >= deadline
+    text: formatSchoolTime(new Date(deadline).toISOString(), offset),
+    hours: Number.isInteger(hours) ? hours : null,
+    closed: now >= deadline,
+    deadline
+  };
+}
+
+/**
+ * 报名截止的对外说明。
+ * 截止时点来自规则表：工作人员与参与者分别按各自规则计算，互不覆盖；
+ * 旧字段保留为参与者口径的兼容值，按身份的判断用 workerEnroll* / participantEnroll*。
+ */
+function enrollInfo(db, startAt, offset, endAt, now = Date.now()) {
+  const w = kindEnrollInfo(db, startAt, endAt, offset, now, 'worker');
+  const p = kindEnrollInfo(db, startAt, endAt, offset, now, 'participant');
+  return {
+    enrollDeadlineText: p.text,
+    enrollDeadlineHours: p.hours,
+    enrollClosed: w.closed && p.closed,
+    workerEnrollDeadlineText: w.text,
+    workerEnrollDeadlineHours: w.hours,
+    workerEnrollClosed: w.closed,
+    participantEnrollDeadlineText: p.text,
+    participantEnrollDeadlineHours: p.hours,
+    participantEnrollClosed: p.closed
   };
 }
 

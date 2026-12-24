@@ -18,7 +18,8 @@ const META = {
   'security.force_password_change': ['首次登录必须改密', '打开后，用初始密码的账号必须先改密才能做别的事'],
   'password.min_length': ['密码最短长度', '同时不允许纯数字密码'],
   'school.timezone_offset': ['学校时区偏移', '表单填的本地时间按此偏移换算；写错会整体偏几小时'],
-  'enrollment.close_hours_before_start': ['报名截止（开始前几小时）', '到点后学生不能再报名；给负责人留出分配名单的时间'],
+  'enrollment.worker_close_hours_before_start': ['工作人员报名截止（开始前几小时）', '到点后学生不能再报名工作人员岗位；给负责人留出录取时间'],
+  'enrollment.participant_close_hours_before_start': ['参与者报名截止（开始前几小时）', '到点后学生不能再报名参与者；与工作人员截止分别生效'],
   'activity.publish_minimum_lead_minutes': ['发布最短提前量（分钟）', '发布时到报名截止至少保留这么多分钟'],
   'activity.revise_deadline_hours': ['开始前多久禁止改时间地点', '只约束负责人改时间地点，不影响学生报名'],
   'activity.cancel_deadline_hours': ['活动最晚提前多久可取消', '过了这个时点负责人不能取消活动'],
@@ -56,7 +57,8 @@ export const USED_BY_CODE = new Set([
   'security.force_password_change',
   'password.min_length',
   'school.timezone_offset',
-  'enrollment.close_hours_before_start',
+  'enrollment.worker_close_hours_before_start',
+  'enrollment.participant_close_hours_before_start',
   'activity.publish_minimum_lead_minutes',
   'activity.revise_deadline_hours',
   'activity.cancel_deadline_hours',
@@ -160,6 +162,9 @@ export function updateRule(db, actor, { key, value } = {}) {
       ensure(Number.isInteger(next), `${META[key]?.[0] ?? key} 要填整数`, 400, 'BAD_TYPE');
     }
     if (key === 'password.min_length') ensure(next >= 6 && next <= 64, '密码最短长度应在 6–64 之间', 400, 'OUT_OF_RANGE');
+    if (key.endsWith('_close_hours_before_start')) {
+      ensure(next >= 0, `${META[key]?.[0] ?? key} 不能为负数`, 400, 'OUT_OF_RANGE');
+    }
     // 签到窗口相关：都是「分钟」的整数，且不能是负数；上限给一个宽松硬顶防止写错
     if (key.startsWith('checkin.')) {
       ensure(Number.isInteger(next) && next >= 0, `${META[key]?.[0] ?? key} 要填非负整数（分钟）`, 400, 'BAD_TYPE');

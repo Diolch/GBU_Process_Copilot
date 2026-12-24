@@ -29,11 +29,18 @@ export const DEFAULT_RULES = [
     note: '云端容器多为 UTC。表单填的本地时间必须按此偏移解析，否则整体偏 8 小时'
   },
   {
-    key: 'enrollment.close_hours_before_start',
+    key: 'enrollment.worker_close_hours_before_start',
     value: 2,
     status: 'product_default',
-    source: '博士 2026-12-14：负责人开始前 24 小时起不能改时间地点，但学生仍可报名 → 报名截止下调到开始前 2 小时',
-    note: '给负责人生成两轮录取名单留出时间；改这一项即可调整截止时点，不改代码'
+    source: '2026-12-24：报名截止拆为工作人员/参与者两项，具体时长由管理员在管理台设定',
+    note: '工作人员报名在活动开始前这么多小时截止；改这一项只影响之后的报名，不撤销已录取名额'
+  },
+  {
+    key: 'enrollment.participant_close_hours_before_start',
+    value: 2,
+    status: 'product_default',
+    source: '2026-12-24：报名截止拆为工作人员/参与者两项，具体时长由管理员在管理台设定',
+    note: '参与者报名在活动开始前这么多小时截止；与工作人员截止分别设置，互不覆盖'
   },
   {
     key: 'activity.publish_minimum_lead_minutes',
@@ -47,7 +54,7 @@ export const DEFAULT_RULES = [
     value: 24,
     status: 'product_default',
     source: '博士 2026-12-14：活动开始前 24 小时内不允许负责人修改时间或地点',
-    note: '只约束负责人改时间地点；报名能否继续由 enrollment.close_hours_before_start 决定'
+    note: '只约束负责人改时间地点；报名能否继续由工作人员/参与者两项报名截止规则决定'
   },
   {
     key: 'activity.cancel_deadline_hours',
@@ -219,6 +226,22 @@ export const DEFAULT_RULES = [
 export function ensureRules(db, nowIso = new Date().toISOString()) {
   let inserted = 0;
   db.tx(() => {
+    // 旧单一报名截止规则升级：拆成工作人员/参与者两项时保留管理员已改过的值
+    const legacy = db.one(
+      "SELECT key, value, status, source FROM rules WHERE key = 'enrollment.close_hours_before_start'"
+    );
+    if (legacy) {
+      for (const key of ['enrollment.worker_close_hours_before_start', 'enrollment.participant_close_hours_before_start']) {
+        if (db.one('SELECT key FROM rules WHERE key = ?', key)) continue;
+        db.run(
+          `INSERT INTO rules(key, value, status, source, version, updated_at)
+           VALUES(?,?,?,?,1,?)`,
+          key, legacy.value, legacy.status, legacy.source, nowIso
+        );
+        inserted += 1;
+      }
+      db.run("DELETE FROM rules WHERE key = 'enrollment.close_hours_before_start'");
+    }
     for (const rule of DEFAULT_RULES) {
       const exists = db.one('SELECT key FROM rules WHERE key = ?', rule.key);
       if (exists) continue;

@@ -42,12 +42,16 @@ test('select-all supports checking, clearing and partial-state indication',()=>{
   rows[0].checked=false; rows[0].handlers.change(); assert.equal(all.indeterminate,true);
   all.checked=false; all.handlers.change(); assert.ok(rows.every(x=>!x.checked));
 });
-test('admin retains batch import but not labor-hour approval or export',()=>{
+test('admin has no batch import; office teacher gets the independent import page',()=>{
   const admin=src.slice(src.indexOf('async function renderAdmin(message'),src.indexOf('async function renderAdminReport('));
   for(const text of ['id="rec-approve"','id="ex-xlsx"',"api('/api/admin/records"]) assert.ok(!admin.includes(text),text);
-  assert.ok(admin.includes('id="hours-import"'));
-  assert.ok(admin.includes("api('/api/admin/hours/import'"));
+  assert.ok(!admin.includes('hours-import'));
+  assert.ok(!admin.includes("api('/api/admin/hours/import'"));
+  assert.ok(src.includes('async function renderHoursImport'));
+  assert.ok(src.includes('id="hours-import"'));
+  assert.ok(src.includes("api('/api/admin/hours/import'"));
   assert.ok(src.includes('data-office='));
+  assert.ok(src.includes('isOfficeTeacher'));
 });
 
 test('teacher choices show work contacts instead of staff numbers and respect hidden contacts',()=>{
