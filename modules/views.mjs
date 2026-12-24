@@ -241,13 +241,22 @@ export function myEnrollments(db, user) {
       checkin = { checkedIn: (row?.ins ?? 0) > 0, checkedOut: (row?.outs ?? 0) > 0 };
     }
     // 取消报名：仅有效报名、且未过该身份（工作人员/参与者）的报名截止时间。
-    const act = db.one('SELECT start_at, end_at FROM activities WHERE id = ?', it.activityId);
+    const act = db.one(
+      `SELECT start_at, end_at, checkin_open_before, checkin_open_after,
+              checkout_open_before, checkout_open_after
+         FROM activities WHERE id = ?`,
+      it.activityId
+    );
     const deadline = act ? effectiveEnrollmentDeadline(db, act, it.kind) : null;
     const cancelable = activeStatuses.has(it.status) && (deadline === null || now < deadline);
+    // 签到状态何时展示：签到窗口已开始（开放签到后）。简化详情页据此决定是否显示签到/签退状态。
+    const win = act ? checkinWindow(db, act) : null;
+    const checkinStarted = !!win && now >= win.checkin[0];
     return {
       ...it,
       groupLink: it.status === 'admitted' ? groupLinkFor(db, it.activityId, it.kind) : null,
       checkin,
+      checkinStarted,
       canCancel: cancelable,
       cancelDeadlineText: deadline === null ? null : formatSchoolTime(new Date(deadline).toISOString(), offset)
     };

@@ -725,7 +725,7 @@ async function renderMyEnrollments(message = '', isError = false) {
   const rows = items.map((it) => `
     <div class="card">
       <div class="spread">
-        <h3><a href="#/activities/${it.activityId}">${esc(it.title)}</a></h3>
+        <h3><a href="${it.status === 'admitted' ? `#/my/enrollments/${it.enrollmentId}` : `#/activities/${it.activityId}`}">${esc(it.title)}</a></h3>
         <span class="badge ${it.status === 'admitted' ? 'ok' : it.status === 'waitlisted' ? 'warn' : ''}">${STATUS_TEXT[it.status] ?? it.status}</span>
       </div>
       <div class="muted">${esc(it.startText)} – ${esc(it.endText)} · ${esc(it.place)}</div>
@@ -760,6 +760,74 @@ async function renderMyEnrollments(message = '', isError = false) {
       await renderMyEnrollments(err.message, true);
     }
   })));
+}
+
+// ── 我的报名：已录取活动的安排页 ────────────────────────────────────────
+// 从「我的报名」点已录取活动的标题进入：工作人员只看地点、时间、自己的岗位、
+// 岗位职责与群入口（有的话），参与者只看地点、时间与群入口（有的话）；
+// 签到窗口开放后追加签到/签退状态。招募流程、岗位表与报名入口留在活动浏览页。
+async function renderMyEnrollmentDetail(enrollmentId) {
+  let items;
+  try {
+    ({ items } = await api('/api/my/enrollments'));
+  } catch (err) {
+    app.innerHTML = layout(`${backLink('#/my/enrollments', '我的报名')}<div class="notice error">${esc(err.message)}</div>`, 'enrollments');
+    bindLogout();
+    return;
+  }
+  const it = items.find((x) => x.enrollmentId === enrollmentId);
+  if (!it) {
+    app.innerHTML = layout(`
+      ${backLink('#/my/enrollments', '我的报名')}
+      <h1>我的报名</h1>
+      <div class="empty">报名记录不存在或已取消报名。</div>`, 'enrollments');
+    bindLogout();
+    return;
+  }
+  // 只有已录取走本页；候补等未录取状态保持原活动详情。
+  if (it.status !== 'admitted') {
+    location.hash = `#/activities/${it.activityId}`;
+    return;
+  }
+
+  const posts = [it.admittedPost, it.secondAdmittedPost].filter(Boolean);
+  const postBlock = it.kind === 'worker' ? `
+    <h2>我的岗位</h2>
+    <div class="card">
+      ${posts.length ? posts.map((p, i) => `
+        <div${i ? ' style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)"' : ''}>
+          <div class="spread"><strong>${esc(p.name)}</strong><span class="badge ok">工作人员</span></div>
+          <div class="muted" style="margin-top:4px">岗位职责：${esc(p.duties || '—')}</div>
+        </div>`).join('') : '<div class="muted">岗位信息待确认。</div>'}
+    </div>` : '';
+
+  const gl = it.groupLink && (it.groupLink.qrAttachmentId || it.groupLink.url || it.groupLink.note) ? it.groupLink : null;
+  const groupBlock = gl ? `
+    <h2>群入口</h2>
+    <div class="card">
+      ${gl.qrAttachmentId ? `<p><img src="/api/activity-group-qr/${gl.qrAttachmentId}" alt="群聊二维码" style="max-width:240px;max-height:240px"></p>` : ''}
+      ${gl.url ? `<p><a href="${esc(gl.url)}" target="_blank" rel="noopener">加入群聊</a></p>` : ''}
+      ${gl.note ? `<p class="tiny muted" style="margin-bottom:0">${esc(gl.note)}</p>` : ''}
+    </div>` : '';
+
+  const showCheckin = it.checkinStarted || it.checkin?.checkedIn || it.checkin?.checkedOut;
+  const checkinBlock = showCheckin ? `
+      <div class="row" style="margin-top:8px">
+        <span class="badge ${it.checkin?.checkedIn ? 'ok' : ''}">${it.checkin?.checkedIn ? '已签到' : '未签到'}</span>
+        <span class="badge ${it.checkin?.checkedOut ? 'ok' : ''}">${it.checkin?.checkedOut ? '已签退' : '未签退'}</span>
+      </div>` : '';
+
+  app.innerHTML = layout(`
+    ${backLink('#/my/enrollments', '我的报名')}
+    <h1>${esc(it.title)}</h1>
+    <div class="card">
+      <div><strong>活动时间：${esc(it.startText)} – ${esc(it.endText)}</strong></div>
+      <div>活动地点：${esc(it.place)}${it.placeNote ? ` <span class="muted">（${esc(it.placeNote)}）</span>` : ''}</div>${checkinBlock}
+    </div>
+    ${postBlock}
+    ${groupBlock}
+  `, 'enrollments');
+  bindLogout();
 }
 
 // ── 我的邀请 ────────────────────────────────────────────────────────────
@@ -3437,6 +3505,7 @@ async function render() {
     else if (parts[0] === 'my' && parts[1] === 'applications' && parts[2] && parts[3] === 'edit') await renderResubmitForm(Number(parts[2]));
     else if (parts[0] === 'my' && parts[1] === 'applications' && parts[2]) await renderApplicationDetail(Number(parts[2]));
     else if (parts[0] === 'my' && parts[1] === 'applications') await renderMyApplications();
+    else if (parts[0] === 'my' && parts[1] === 'enrollments' && parts[2]) await renderMyEnrollmentDetail(Number(parts[2]));
     else if (parts[0] === 'my' && parts[1] === 'enrollments') await renderMyEnrollments();
     else if (parts[0] === 'my' && parts[1] === 'messages') await renderMessages('', false, parts[2] === 'unread');
     else if (parts[0] === 'my' && parts[1] === 'reports') await renderMyReports();

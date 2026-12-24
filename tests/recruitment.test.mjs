@@ -141,6 +141,18 @@ test('我的报名返回两个实际岗位而不是历史第二志愿', () => {
   close(db);
 });
 
+test('我的报名标记签到窗口是否已开始（开放签到后才显示签到/签退状态）', () => {
+  const db = setup();
+  applyParticipant(db, s(2), { activityId: 200 });
+  const before = myEnrollmentsView(db, s(2)).find((it) => it.activityId === 200);
+  assert.equal(before.checkinStarted, false);
+  // 活动开始后：签到窗口（默认开始前 20 分钟开放）已开始
+  db.run('UPDATE activities SET start_at = ?, end_at = ? WHERE id = 200', isoIn(-1), isoIn(2));
+  const during = myEnrollmentsView(db, s(2)).find((it) => it.activityId === 200);
+  assert.equal(during.checkinStarted, true);
+  close(db);
+});
+
 test('退出后岗位名额实时释放，其他学生可以抢到', () => {
   const db = setup({ post301Capacity: 1 });
   const first = applyWorker(db, s(2), { activityId: 200, postId: 301 });

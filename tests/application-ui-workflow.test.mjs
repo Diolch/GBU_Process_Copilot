@@ -63,3 +63,14 @@ test('teacher choices show work contacts instead of staff numbers and respect hi
   assert.match(html,/企业微信：未公开/);
   for(const value of ['202400002','202400003','private-wechat','private@example.org','姓名或工号']) assert.ok(!html.includes(value),value);
 });
+
+test('我的报名：已录取活动进入精简安排页，未录取仍走原活动详情',()=>{
+  const list=src.slice(src.indexOf('async function renderMyEnrollments('),src.indexOf('// ── 我的报名：已录取活动的安排页'));
+  assert.ok(list.includes("it.status === 'admitted' ? `#/my/enrollments/${it.enrollmentId}` : `#/activities/${it.activityId}`"));
+  assert.ok(src.includes("parts[0] === 'my' && parts[1] === 'enrollments' && parts[2]"));
+  const detail=src.slice(src.indexOf('async function renderMyEnrollmentDetail('),src.indexOf('// ── 我的邀请'));
+  for(const text of ['活动时间：','活动地点：','岗位职责：','群入口','未签到','未签退']) assert.ok(detail.includes(text),text);
+  assert.ok(detail.includes("it.kind === 'worker' ?"));
+  // 安排页不出现招募流程、岗位表、报名入口与取消报名
+  for(const text of ['参加这个活动会经过什么','post-apply','participant-apply','enroll-cancel','报名截止','劳动岗位']) assert.ok(!detail.includes(text),text);
+});
