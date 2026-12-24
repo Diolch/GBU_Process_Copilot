@@ -289,3 +289,19 @@ button.tiny { padding: 5px 12px; font-size: 12px; }
 .source-sub { display: block; margin-top: 2px; }
 .source-toggle { display: block; margin-top: 6px; color: var(--accent); }
 .hours-detail { border-left: 3px solid var(--accent); }
+
+/* 负责人端：快速跳转签到二维码、二维码展示页 */
+.quick-qr-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 8px 16px; border-radius: 8px;
+  border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+  font-size: 14px; line-height: 1.4; text-decoration: none;
+}
+.quick-qr-link:hover { text-decoration: none; opacity: 0.9; }
+.quick-qr-link.ghost { background: var(--card); color: var(--ink); border-color: var(--line); }
+.qr-page-box {
+  display: flex; justify-content: center; align-items: center;
+  min-height: 200px; padding: 12px 0;
+}
+.qr-page-box svg { width: min(320px, 78vw); height: auto; display: block; }
+.qr-stage .spread { align-items: center; }

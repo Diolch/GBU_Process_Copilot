@@ -24,7 +24,7 @@ import {
   listForStudent, listForActivity, sendInvitation, revokeInvitation, postStartAt
 } from './invitations.mjs';
 import { attendanceSummary } from './attendance.mjs';
-import { checkinWindow } from './checkin.mjs';
+import { checkinWindow, checkinState, notCheckedInCounts } from './checkin.mjs';
 import {
   formatSchoolTime, formatSchoolRange, parseSchoolTime, toSchoolInput, DEFAULT_TZ_OFFSET
 } from './school-time.mjs';
@@ -798,6 +798,8 @@ export function myManagedActivities(db, user) {
       "SELECT id, status, created_at FROM allocation_previews WHERE activity_id = ? AND kind = 'regular' ORDER BY id DESC LIMIT 1",
       a.id
     );
+    const isOwner = a.owner_id === user.id;
+    // 未签到人数只发给负责人本人：管理员或其他视角不拿其他活动的未签到名单信息。
     return {
       activityId: a.id,
       title: a.title,
@@ -805,6 +807,9 @@ export function myManagedActivities(db, user) {
       timeText: formatSchoolRange(a.start_at, a.end_at, offset),
       place: a.place,
       ...enrollInfo(db, a.start_at, offset),
+      isOwner,
+      checkinState: checkinState(db, a),
+      notCheckedIn: isOwner ? notCheckedInCounts(db, a.id) : null,
       workerPending: counts?.worker_pending ?? 0,
       workerAdmitted: counts?.worker_admitted ?? 0,
       participantAdmitted: counts?.participant_admitted ?? 0,
@@ -863,6 +868,7 @@ export function activityEnrollments(db, user, activityId) {
     // 签到/签退窗口：当前生效值（含活动级覆盖，已钳到管理员上限）+ 上限，
     // 供负责人页回显并约束其设置范围
     checkinWindow: checkinWindow(db, act),
+    checkinState: checkinState(db, act),
     ...enrollInfo(db, act.start_at, offsetOf(db)),
     posts,
     invitations: listForActivity(db, user, activityId),

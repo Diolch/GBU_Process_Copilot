@@ -380,3 +380,118 @@ export function myCheckinable(db, user) {  const now = Date.now();
   }
   return items;
 }
+
+// ── 负责人端：签到阶段与未签到名单 ──────────────────────────────────────
+
+const OWNER_QR_LEAD_MS = 30 * 60_000; // 开始前半小时即可进入二维码页
+
+/**
+ * 以服务端时钟判断活动处于哪个签到阶段（不信浏览器时间）：
+ *   upcoming     还没到开始前 30 分钟
+ *   soon         开始前 30 分钟内，签到码还没到开放时间
+ *   checking_in  签到时间窗内
+ *   checking_out 签到窗已关、签退窗仍开
+ *   ended        签退窗也结束
+ * jumpToQr：负责人点进负责的活动时应落到签到二维码页（开始前 30 分钟起至签退窗结束）。
+ * qrAvailable：与 checkinTicket 的取码时机一致，此刻请求二维码不会因时间被拒。
+ */
+export function checkinState(db, act, now = Date.now()) {
+  const offset = offsetOf(db);
+  const win = checkinWindow(db, act);
+  const startMs = parseSchoolTime(act.start_at, offset);
+  const leadStart = startMs - OWNER_QR_LEAD_MS;
+  let phase;
+  if (now < leadStart) phase = 'upcoming';
+  else if (now < win.checkin[0]) phase = 'soon';
+  else if (now <= win.checkin[1]) phase = 'checking_in';
+  else if (now <= win.checkout[1]) phase = 'checking_out';
+  else phase = 'ended';
+  const published = act.status === 'published';
+  const text = (ms) => formatSchoolTime(new Date(ms).toISOString(), offset);
+  return {
+    phase,
+    published,
+    jumpToQr: published && (phase === 'soon' || phase === 'checking_in' || phase === 'checking_out'),
+    qrAvailable: published && now >= win.checkin[0] && now <= win.checkout[1],
+    openAt: new Date(win.checkin[0]).toISOString(),
+    openAtText: text(win.checkin[0]),
+    checkinCloseAt: new Date(win.checkin[1]).toISOString(),
+    checkinCloseText: text(win.checkin[1]),
+    checkoutCloseAt: new Date(win.checkout[1]).toISOString(),
+    checkoutCloseText: text(win.checkout[1])
+  };
+}
+
+/** 本活动已录取人员的签到状态：分成未签到名单与已签到/总数统计。
+ *  以「当前有效的签到事件」为准（不区分来源；被取代或作废的不算）。 */
+function rosterOf(db, activityId) {
+  const rows = db.all(
+    `SELECT e.id AS enrollmentId, e.student_id AS studentId, e.kind,
+            u.name, u.student_no AS studentNo, u.class_name AS className,
+            post.name AS postName, post2.name AS secondPostName,
+            CASE WHEN EXISTS (
+              SELECT 1 FROM attendance_events ev
+               WHERE ev.activity_id = e.activity_id AND ev.student_id = e.student_id
+                 AND ev.kind = 'check_in' AND ev.status = 'valid' AND ev.superseded_by IS NULL
+            ) THEN 1 ELSE 0 END AS checked_in
+       FROM enrollments e
+       JOIN users u ON u.id = e.student_id
+       LEFT JOIN posts post ON post.id = e.admitted_post_id
+       LEFT JOIN posts post2 ON post2.id = e.second_admitted_post_id
+      WHERE e.activity_id = ? AND e.status = 'admitted'
+      ORDER BY e.kind, e.id`,
+    activityId
+  );
+
+  const shape = (r) => ({
+    enrollmentId: r.enrollmentId,
+    studentId: r.studentId,
+    name: r.name,
+    studentNo: r.studentNo,
+    className: r.className ?? null,
+    kind: r.kind,
+    postName: r.postName ?? null,
+    secondPostName: r.secondPostName ?? null
+  });
+
+  const workers = rows.filter((r) => r.kind === 'worker');
+  const participants = rows.filter((r) => r.kind === 'participant');
+  return {
+    workers: workers.filter((r) => !r.checked_in).map(shape),
+    participants: participants.filter((r) => !r.checked_in).map(shape),
+    counts: {
+      workersTotal: workers.length,
+      workersCheckedIn: workers.filter((r) => r.checked_in).length,
+      workersNotCheckedIn: workers.filter((r) => !r.checked_in).length,
+      participantsTotal: participants.length,
+      participantsCheckedIn: participants.filter((r) => r.checked_in).length,
+      participantsNotCheckedIn: participants.filter((r) => !r.checked_in).length
+    }
+  };
+}
+
+/** 只给负责人自己的列表卡显示未签到人数（管理员列表不下发）。 */
+export function notCheckedInCounts(db, activityId) {
+  return rosterOf(db, activityId).counts;
+}
+
+/**
+ * 未签到名单（仅该活动负责人可看）。
+ * 返回未签到的已录取工作人员与参与者；不含其他活动或未录取人员。
+ */
+export function checkinRoster(db, user, { activityId }) {
+  const act = db.one('SELECT * FROM activities WHERE id = ?', Number(activityId));
+  ensure(act, '活动不存在', 404, 'ACTIVITY_NOT_FOUND');
+  ensure(act.owner_id === user.id, '只有该活动的负责人可以查看未签到名单', 403, 'NOT_OWNER');
+  const roster = rosterOf(db, act.id);
+  return {
+    activityId: act.id,
+    title: act.title,
+    status: act.status,
+    checkinState: checkinState(db, act),
+    workers: roster.workers,
+    participants: roster.participants,
+    counts: roster.counts,
+    generatedAt: nowIso()
+  };
+}

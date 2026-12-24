@@ -56,6 +56,14 @@ function fmtLocal(v) {
 }
 
 const KIND_TEXT = { worker: '工作人员', participant: '参与者' };
+// 负责人端签到阶段（由服务端按学校时间与签到窗口判定）
+const CHECKIN_PHASE_TEXT = {
+  upcoming: '未到签到时间', soon: '签到码即将开放', checking_in: '签到进行中',
+  checking_out: '签退进行中', ended: '签到已结束'
+};
+const CHECKIN_PHASE_BADGE = {
+  upcoming: '', soon: 'warn', checking_in: 'ok', checking_out: 'warn', ended: ''
+};
 // 活动分类固定四项（与 core/migrations/014_categories.sql 对应）。
 const CATEGORIES = [
   { code: 'venue_ops', name: '场馆运营维护' },
@@ -1972,12 +1980,197 @@ async function renderReviews(message = '', isError = false) {
 }
 
 // ── 我的负责：活动列表 ──────────────────────────────────────────────────
-async function renderManageList(message = '', isError = false) {
-  const { items } = await api('/api/manage/activities');
-  const cards = items.map((a) => `
+// ── 负责人端：未签到名单与签到二维码展示页 ──────────────────────────────
+/** 未签到的工作人员与参与者（仅活动负责人本人可取得该数据）。 */
+function uncheckedListHtml(data) {
+  const c = data.counts ?? {};
+  const personRows = (list, withPost) => list.map((p) => `
+    <tr>
+      <td>${esc(p.name)}<div class="tiny muted">${esc(p.studentNo ?? '')}${p.className ? ` · ${esc(p.className)}` : ''}</div></td>
+      ${withPost ? `<td>${esc([p.postName, p.secondPostName].filter(Boolean).join(' / ') || '—')}</td>` : ''}
+    </tr>`).join('');
+  const block = (title, list, withPost, checked, total) => `
     <div class="card">
       <div class="spread">
-        <h3><a href="#/manage/${a.activityId}">${esc(a.title)}</a></h3>
+        <strong>${title}未签到（${list.length} 人）</strong>
+        <span class="tiny muted">已签到 ${checked}/${total}</span>
+      </div>
+      ${list.length
+        ? `<table><thead><tr><th>姓名</th>${withPost ? '<th>岗位</th>' : ''}</tr></thead><tbody>${personRows(list, withPost)}</tbody></table>`
+        : '<div class="empty">已全部签到。</div>'}
+    </div>`;
+  return `${block('工作人员', data.workers ?? [], true, c.workersCheckedIn ?? 0, c.workersTotal ?? (data.workers?.length ?? 0))}
+    ${block('参与者', data.participants ?? [], false, c.participantsCheckedIn ?? 0, c.participantsTotal ?? (data.participants?.length ?? 0))}`;
+}
+
+async function loadUncheckedInto(container, activityId) {
+  if (!container) return;
+  try {
+    const data = await api(`/api/manage/activities/${activityId}/checkin/roster`);
+    if (container.isConnected) container.innerHTML = uncheckedListHtml(data);
+  } catch (err) {
+    if (container.isConnected) container.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+  }
+}
+
+/** 签到二维码展示页：大图给参与者扫码，下方同步本活动未签到的工作人员与参与者。 */
+async function renderManageCheckinQr(id) {
+  let item;
+  try {
+    ({ item } = await api(`/api/manage/activities/${id}/enrollments`));
+  } catch (err) {
+    app.innerHTML = layout(`
+      ${backLink('#/manage', '我的负责')}
+      <div class="notice error">${esc(err.message)}</div>`, 'manage');
+    bindLogout();
+    return;
+  }
+  if (Number(item.ownerId) !== Number(state.user?.id)) {
+    app.innerHTML = layout(`
+      ${backLink('#/manage', '我的负责')}
+      <div class="notice error">签到二维码页仅向该活动负责人开放。</div>`, 'manage');
+    bindLogout();
+    return;
+  }
+  const cs = item.checkinState ?? {};
+  const phaseText = CHECKIN_PHASE_TEXT[cs.phase] ?? '签到二维码';
+  const phaseBadge = CHECKIN_PHASE_BADGE[cs.phase] ?? '';
+  const winCfg = item.checkinWindow?.config;
+  const winHint = winCfg
+    ? `当前生效窗口：签到＝开始前 ${winCfg.openBefore} 分钟～结束后 ${winCfg.openAfter} 分钟；签退＝结束前 ${winCfg.closeBefore} 分钟～结束后 ${winCfg.closeAfter} 分钟。`
+    : '';
+
+  app.innerHTML = layout(`
+    ${backLink('#/manage', '我的负责')}
+    <h1>现场签到二维码</h1>
+    <div class="card qr-stage">
+      <div class="spread">
+        <h3 style="margin:0">${esc(item.title)}</h3>
+        <span class="badge ${phaseBadge}">${esc(phaseText)}</span>
+      </div>
+      <div class="muted">${esc(item.timeText)} · ${esc(item.place)}</div>
+      <div id="qr-page-box" class="qr-page-box"><span class="tiny muted">正在生成二维码…</span></div>
+      <div class="row" style="justify-content:center;align-items:center">
+        <button type="button" class="ghost tiny" id="qr-page-refresh">立即刷新</button>
+        <span class="tiny muted" id="qr-page-countdown"></span>
+      </div>
+      <p class="tiny muted" id="qr-page-hint" style="text-align:center;margin-bottom:0">${esc(winHint)}</p>
+    </div>
+    <p class="tiny muted">把本页展示给参与者扫码：签到和签退都用同一个码，每 60 秒自动换一张。未签到名单会自动更新。</p>
+
+    <h2>未签到人员</h2>
+    <div id="qr-page-unchecked"><div class="card"><span class="tiny muted">正在读取未签到名单…</span></div></div>
+
+    <p style="margin-top:12px"><a class="quick-qr-link ghost" href="#/manage/${id}/detail">查看活动完整管理页</a></p>
+  `, 'manage');
+  bindLogout();
+
+  const box = document.getElementById('qr-page-box');
+  const countEl = document.getElementById('qr-page-countdown');
+  const hintEl = document.getElementById('qr-page-hint');
+  const refreshBtn = document.getElementById('qr-page-refresh');
+  const rosterBox = document.getElementById('qr-page-unchecked');
+  const openMs = cs.openAt ? Date.parse(cs.openAt) : NaN;
+  const openText = cs.openAtText ?? '';
+  let qrTimer = null;
+  let rosterTimer = null;
+  let loading = false;
+  let nextRefreshAt = 0;
+  let openingAt = 0;
+
+  const stopTimers = () => {
+    if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
+    if (rosterTimer) { clearInterval(rosterTimer); rosterTimer = null; }
+  };
+
+  async function loadRoster() {
+    if (!rosterBox?.isConnected) return;
+    try {
+      const data = await api(`/api/manage/activities/${id}/checkin/roster`);
+      if (rosterBox.isConnected) rosterBox.innerHTML = uncheckedListHtml(data);
+    } catch (err) {
+      if (rosterBox.isConnected) rosterBox.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function loadQr() {
+    if (loading || !box?.isConnected) return;
+    loading = true;
+    try {
+      const t = await api(`/api/manage/activities/${id}/checkin/ticket?origin=${encodeURIComponent(location.origin + location.search)}`);
+      if (!box.isConnected) return;
+      box.innerHTML = t.svg;
+      box.querySelector('svg')?.setAttribute('width', '300');
+      box.querySelector('svg')?.setAttribute('height', '300');
+      if (t.window && hintEl) {
+        hintEl.textContent = `当前生效窗口：签到＝开始前 ${t.window.openBefore} 分钟～结束后 ${t.window.openAfter} 分钟；签退＝结束前 ${t.window.closeBefore} 分钟～结束后 ${t.window.closeAfter} 分钟。`;
+      }
+      openingAt = 0;
+      nextRefreshAt = Date.now() + Math.max(1, t.validSeconds || 60) * 1000;
+      loadRoster();
+    } catch (err) {
+      if (!box.isConnected) return;
+      if (err.code === 'NOT_YET') {
+        // 开始前半小时即可进入本页；签到码按窗口规则可能稍后才开放，先倒计时，到点自动出码。
+        box.innerHTML = `<div class="notice warn">${esc(err.message)}${openText ? `。预计 ${esc(openText)} 开放，到点会自动显示二维码。` : '，到点会自动显示二维码。'}</div>`;
+        nextRefreshAt = 0;
+        openingAt = Number.isFinite(openMs) && openMs > Date.now() ? openMs : Date.now() + 5000;
+      } else {
+        box.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+        nextRefreshAt = 0;
+        openingAt = 0;
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  const tick = () => {
+    if (!box?.isConnected) { stopTimers(); return; }
+    const now = Date.now();
+    if (openingAt) {
+      if (now < openingAt) {
+        const left = Math.max(0, Math.ceil((openingAt - now) / 1000));
+        if (countEl) countEl.textContent = `距签到码开放还有 ${Math.floor(left / 60)} 分 ${String(left % 60).padStart(2, '0')} 秒`;
+        return;
+      }
+      openingAt = 0;
+      loadQr();
+      return;
+    }
+    if (nextRefreshAt) {
+      if (now < nextRefreshAt) {
+        const left = Math.max(0, Math.ceil((nextRefreshAt - now) / 1000));
+        if (countEl) countEl.textContent = `${left} 秒后自动刷新`;
+        return;
+      }
+      nextRefreshAt = 0;
+      loadQr();
+    }
+  };
+
+  loadQr();
+  loadRoster();
+  if (refreshBtn) refreshBtn.addEventListener('click', () => { if (!loading) loadQr(); });
+  qrTimer = setInterval(tick, 1000);
+  rosterTimer = setInterval(() => {
+    if (!rosterBox?.isConnected) { clearInterval(rosterTimer); rosterTimer = null; return; }
+    loadRoster();
+  }, 10000);
+}
+
+async function renderManageList(message = '', isError = false) {
+  const { items } = await api('/api/manage/activities');
+  const cards = items.map((a) => {
+    const cs = a.checkinState ?? {};
+    // 负责人本人在签到时段（开始前 30 分钟起至签退窗结束）点进活动，直接落到二维码页
+    const jumpQr = a.isOwner === true && cs.jumpToQr === true;
+    const href = jumpQr ? `#/manage/${a.activityId}/checkin-qr` : `#/manage/${a.activityId}`;
+    const unchecked = a.isOwner ? a.notCheckedIn : null;
+    return `
+    <div class="card">
+      <div class="spread">
+        <h3><a href="${href}">${esc(a.title)}</a></h3>
         <span class="badge ${a.status === 'published' ? 'ok' : 'warn'}">${a.status === 'published' ? '已发布' : a.status === 'suspended' ? '修改中（暂停展示）' : a.status}</span>
       </div>
       <div class="muted">${esc(a.timeText)} · ${esc(a.place)}</div>
@@ -1985,10 +2178,14 @@ async function renderManageList(message = '', isError = false) {
       <div class="row" style="margin-top:8px">
         <span class="badge">工作人员 待处理 ${a.workerPending} · 已录 ${a.workerAdmitted}</span>
         <span class="badge">参与者 已录 ${a.participantAdmitted}</span>
+        ${jumpQr ? `<span class="badge ${CHECKIN_PHASE_BADGE[cs.phase] ?? ''}">${esc(CHECKIN_PHASE_TEXT[cs.phase] ?? '')}</span>` : ''}
+        ${unchecked ? `<span class="badge">未签到 工作人员 ${unchecked.workersNotCheckedIn} · 参与者 ${unchecked.participantsNotCheckedIn}</span>` : ''}
         ${a.preview ? `<span class="badge ${a.preview.status === 'confirmed' ? 'ok' : 'warn'}">${
           a.preview.status === 'confirmed' ? '名单已公布' : a.preview.status === 'superseded' ? '预览已被新预览取代' : '有未公布的预览'}</span>` : ''}
       </div>
-    </div>`).join('');
+      ${jumpQr ? `<div class="row" style="margin-top:10px"><a class="quick-qr-link" href="#/manage/${a.activityId}/checkin-qr">展示签到二维码</a></div>` : ''}
+    </div>`;
+  }).join('');
 
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
@@ -1999,7 +2196,9 @@ async function renderManageList(message = '', isError = false) {
 }
 
 // ── 我的负责：单个活动（名单、资格核对、预览与公布） ──────────────────
-async function renderManageDetail(id, message = '', isError = false) {
+let manageDetailSkipQrJump = false;
+async function renderManageDetail(id, message = '', isError = false, skipQrJump = undefined) {
+  if (skipQrJump !== undefined) manageDetailSkipQrJump = skipQrJump;
   let item;
   try {
     ({ item } = await api(`/api/manage/activities/${id}/enrollments`));
@@ -2012,6 +2211,11 @@ async function renderManageDetail(id, message = '', isError = false) {
   }
 
   const isOwnerHere = Number(item.ownerId) === Number(state.user?.id);
+  // 活动开始前半小时起，负责人点进负责的活动应直接到签到二维码页；完整管理页走 #/manage/:id/detail
+  if (!manageDetailSkipQrJump && isOwnerHere && item.checkinState?.jumpToQr) {
+    location.replace(`#/manage/${id}/checkin-qr`);
+    return;
+  }
 
   const postName = new Map(item.posts.map((p) => [p.id, p.name]));
   const people = new Map();
@@ -2137,7 +2341,12 @@ async function renderManageDetail(id, message = '', isError = false) {
         <span class="tiny muted" id="checkin-countdown"></span>
       </div>
       <p class="tiny muted" style="margin-bottom:0" id="checkin-window-hint"></p>
+      ${isOwnerHere ? `<p style="margin:10px 0 0"><a class="quick-qr-link" href="#/manage/${id}/checkin-qr">全屏展示签到二维码</a></p>` : ''}
     </div>
+
+    ${isOwnerHere ? `
+    <h2>未签到人员</h2>
+    <div id="manage-unchecked"><div class="card"><span class="tiny muted">正在读取未签到名单…</span></div></div>` : ''}
 
     <h2>签到时间窗</h2>
     <div class="card">
@@ -2163,6 +2372,16 @@ async function renderManageDetail(id, message = '', isError = false) {
     ${reportsBlock}
   `, 'manage');
   bindLogout();
+
+  // 未签到名单：仅负责人本人可见，每 10 秒刷新一次，签到后自动从名单里消失
+  const manageUncheckedBox = document.getElementById('manage-unchecked');
+  if (isOwnerHere && manageUncheckedBox) {
+    loadUncheckedInto(manageUncheckedBox, id);
+    const uncheckedTimer = setInterval(() => {
+      if (!manageUncheckedBox.isConnected) { clearInterval(uncheckedTimer); return; }
+      loadUncheckedInto(manageUncheckedBox, id);
+    }, 10000);
+  }
 
   document.querySelectorAll('.manage-qr-save').forEach((btn) => btn.addEventListener('click', async () => {
     const kind = btn.dataset.kind;
@@ -2212,6 +2431,7 @@ async function renderManageDetail(id, message = '', isError = false) {
         if (qrCount) qrCount.textContent = `${qrTick} 秒后自动刷新`;
         if (qrTimer) clearInterval(qrTimer);
         qrTimer = setInterval(() => {
+          if (!qrBox.isConnected) { clearInterval(qrTimer); return; }
           qrTick -= 1;
           if (qrCount) qrCount.textContent = `${qrTick} 秒后自动刷新`;
           if (qrTick <= 0) loadQr();
@@ -3171,7 +3391,8 @@ async function render() {
     else if (parts[0] === 'my' && parts[1] === 'reports') await renderMyReports();
     else if (parts[0] === 'my' && parts[1] === 'hours') await renderMyHours();
     else if (parts[0] === 'checkin') await renderCheckin(parts[1] ? Number(parts[1]) : null, parts[2] ?? null, parts[3] ?? null);
-    else if (parts[0] === 'manage' && parts[1]) await renderManageDetail(Number(parts[1]));
+    else if (parts[0] === 'manage' && parts[1] && parts[2] === 'checkin-qr') await renderManageCheckinQr(Number(parts[1]));
+    else if (parts[0] === 'manage' && parts[1]) await renderManageDetail(Number(parts[1]), '', false, parts[2] === 'detail');
     else if (parts[0] === 'manage') await renderManageList();
     else if (parts[0] === 'password') await renderAccount();
     else await renderActivities();

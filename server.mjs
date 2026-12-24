@@ -26,7 +26,7 @@ import { listRules, updateRule, resetRule } from './modules/rules-admin.mjs';
 import {
   remapUnmapped, ingestStatus, importAttendanceCsv
 } from './modules/attendance.mjs';
-import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable, setActivityCheckinWindow, checkinWindow } from './modules/checkin.mjs';
+import { checkinTicket, verifyCheckinTicket, doCheckin, myCheckinable, setActivityCheckinWindow, checkinWindow, checkinRoster } from './modules/checkin.mjs';
 import {
   createReport, listForActivity, listForStudent, listForAdmin, reportDetail,
   decideReport, decideReportsBatch, sweepAllEvidence
@@ -575,6 +575,12 @@ router.get('/api/manage/activities/:id/checkin/ticket', async (ctx) => {
     activityId: Number(ctx.params.id),
     origin: ctx.query.origin ?? null
   }) };
+});
+
+// 负责人查看本活动尚未签到的工作人员与参与者（仅该活动负责人本人）
+router.get('/api/manage/activities/:id/checkin/roster', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  return { ok: true, ...checkinRoster(db, ctx.user, { activityId: Number(ctx.params.id) }) };
 });
 
 // 负责人覆盖单个活动的签到/签退窗口（受管理员 checkin.max_window 上限约束）
