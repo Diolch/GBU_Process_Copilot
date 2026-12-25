@@ -1230,12 +1230,12 @@ function postRowHtml(i, p = {}) {
   return `
     <div class="post-row" data-row="${i}" style="border-top:1px solid var(--line);padding-top:10px;margin-top:10px">
       <div class="row"><strong class="tiny">岗位 ${i + 1}</strong><button type="button" class="ghost tiny" data-remove="${i}">删除</button></div>
-      <label>岗位名称</label><input data-f="name" maxlength="40" value="${esc(p.name ?? '')}">
-      <label>职责范围</label><input data-f="duties" maxlength="120" value="${esc(p.duties ?? '')}">
-      <label>能力要求（选填）</label><input data-f="requirements" maxlength="80" placeholder="留空表示不限" value="${esc(p.requirements ?? '')}">
-      <div class="row" style="margin-top:8px">
-        <div style="flex:1"><label>人数</label><input data-f="capacity" type="number" min="1" step="1" value="${Number(p.capacity ?? 1)}"></div>
-        <div style="flex:1"><label>劳动时</label>
+      <label>岗位名称<span class="req-mark req">必填</span></label><input data-f="name" maxlength="40" value="${esc(p.name ?? '')}">
+      <label>职责范围<span class="req-mark req">必填</span></label><input data-f="duties" maxlength="120" value="${esc(p.duties ?? '')}">
+      <label>能力要求<span class="req-mark opt">选填</span></label><input data-f="requirements" maxlength="80" placeholder="留空表示不限" value="${esc(p.requirements ?? '')}">
+      <div class="row form-grid" style="margin-top:8px">
+        <div style="flex:1"><label>人数<span class="req-mark req">必填</span></label><input data-f="capacity" type="number" min="1" step="1" value="${Number(p.capacity ?? 1)}"></div>
+        <div style="flex:1"><label>劳动时<span class="req-mark req">必填</span></label>
           <div class="row"><input data-f="hours" type="number" min="0.5" step="0.5" value="${hours}" style="flex:1"><span class="muted" style="line-height:2.4">小时</span></div>
           ${minutesHint}
         </div>
@@ -1247,6 +1247,7 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
   const posts = Array.isArray(p.posts) && p.posts.length ? p.posts : [{}];
   const teacherOptions = (selected, list = teachers) => list.map((r) => `<option value="${r.id}" ${Number(selected) === r.id ? 'selected' : ''}>${esc(r.name)} · 企业微信：${esc(r.hidden ? '未公开' : (r.wechat || '未提供'))} · 邮箱：${esc(r.hidden ? '未公开' : (r.email || '未提供'))}</option>`).join('');
   const teacherPicker = (id, searchId, label, selected, list, required = false) => `
+    <label for="${id}" class="sr-only">${esc(label)}</label>
     <button type="button" class="ghost" id="${id}-open" aria-haspopup="dialog">选择老师</button>
     <select id="${id}" ${required ? 'required ' : ''}hidden><option value="">请选择${label}</option>${teacherOptions(selected, list)}</select>
     <dialog id="${id}-dialog" class="teacher-picker" aria-labelledby="${id}-heading">
@@ -1255,73 +1256,106 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
       <div class="teacher-picker-results" data-results></div>
       <p class="muted" data-empty role="status" hidden>当前无匹配结果，请检查输入。</p>
     </dialog>`;
+
+  // 七个步骤：顶部数字按钮可点击跳转；一次只显示当前步骤的面板；标题与必填标记都写在面板里。
+  // 标题写「这一步要填什么」，用字段本身的名字，不用「基本信息」这类概括名。
+  const steps = [
+    { title: '活动主题与类型', desc: '先给活动起个名字，并选对活动类型。' },
+    { title: '活动内容与流程', desc: '写清具体做什么、怎么组织，以及当天的流程安排。' },
+    { title: '活动时间', desc: '按北京时间选择开始与结束时间，结束必须晚于开始。' },
+    { title: '活动地点与人数', desc: '填活动在哪里办，以及预计有多少学生参加（不含工作人员）。' },
+    { title: '劳动岗位', desc: '至少设置一个岗位，写清名称、职责、人数与劳动时。' },
+    { title: '联系电话与附件', desc: '填负责人的联系电话，按需上传海报和方案附件。' },
+    { title: '指导老师与审核人', desc: '选择指导老师和一级审核人，确认后提交审核。' }
+  ];
+  const req = '<span class="req-mark req">必填</span>';
+  const opt = '<span class="req-mark opt">选填</span>';
+  const stepHead = (i) => `<h2 class="step-title" id="step-title-${i}"><span class="step-no">第 ${i + 1} 步</span>${steps[i].title}</h2><p class="hint step-desc">${steps[i].desc}</p>`;
+  const panel = (i, inner) => `<section class="step-panel" data-step-panel="${i}" aria-labelledby="step-title-${i}"${i === 0 ? '' : ' hidden'}>${stepHead(i)}${inner}</section>`;
+
   return `
-    <form id="plan-form" class="card">
-      <label for="title">活动主题</label>
+    <form id="plan-form" class="card" novalidate>
+      <nav class="step-nav" aria-label="申请步骤">
+        <ol class="step-list">${steps.map((s, i) => `<li><button type="button" class="step-btn" data-step="${i}" title="第 ${i + 1} 步 · ${s.title}" aria-label="第 ${i + 1} 步：${s.title}">${i + 1}</button></li>`).join('')}</ol>
+      </nav>
+      <div id="step-error" class="notice error" role="alert" hidden></div>
+
+      ${panel(0, `
+      <label for="title">活动主题${req}</label>
       <input id="title" maxlength="60" value="${esc(p.title ?? '')}">
       <div class="hint">一句话说清做什么，不要写「有意义的活动」这类看不出内容的话。</div>
 
-      <label for="category">活动类型</label>
+      <label for="category">活动类型${req}</label>
       <select id="category" required>
         <option value="">请选择类型</option>
         ${CATEGORIES.map((c) => `<option value="${c.code}" ${p.category === c.code ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
       </select>
-      <div class="hint">请选择最符合活动内容的一项。</div>
+      <div class="hint">请选择最符合活动内容的一项。</div>`)}
 
-      <label for="content">活动内容与形式</label>
+      ${panel(1, `
+      <label for="content">活动内容与形式${req}</label>
       <textarea id="content" rows="3" maxlength="800">${esc(p.content ?? '')}</textarea>
 
-      <label for="process">活动流程</label>
+      <label for="process">活动流程${req}</label>
       <textarea id="process" rows="5" maxlength="1200" placeholder="每行写一步（直接按回车换行即可，不用打特殊符号）：
 08:45 集合签到（图书馆门前）
 09:00 分组作业
 11:30 回收物资
 11:45 签退解散">${esc(p.process ?? '')}</textarea>
-      <div class="hint">按回车换行最稳；用分号、逗号或「→」分隔也能识别。必须包含集合、签到、签退、解散——签到签退决定劳动时能不能被认定。</div>
+      <div class="hint">按回车换行最稳；用分号、逗号或「→」分隔也能识别。必须包含集合、签到、签退、解散——签到签退决定劳动时能不能被认定。</div>`)}
 
-      <h2>活动时间</h2>
-      <div class="row">
-        <div style="flex:1"><label for="start_at">开始时间</label><input id="start_at" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
-        <div style="flex:1"><label for="end_at">结束时间</label><input id="end_at" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
+      ${panel(2, `
+      <div class="row form-grid">
+        <div style="flex:1"><label for="start_at">开始时间${req}</label><input id="start_at" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${nowLocal()}" value="${localInput(p.start_at)}"></div>
+        <div style="flex:1"><label for="end_at">结束时间${req}</label><input id="end_at" type="datetime-local" lang="zh-CN" title="格式：年/月/日 时:分" min="${localInput(p.start_at) || nowLocal()}" value="${localInput(p.end_at)}"></div>
       </div>
-      <div class="hint" id="weekday-hint">时间按北京时间填写，界面上会显示对应的星期。</div>
+      <div class="hint" id="weekday-hint">时间按北京时间填写，界面上会显示对应的星期。</div>`)}
 
-      <label for="place">活动地址</label>
+      ${panel(3, `
+      <label for="place">活动地址${req}</label>
       <input id="place" maxlength="40" value="${esc(p.place ?? '')}">
       <div class="hint">可填写场地名称、编号或具体地址，不限制格式。</div>
 
-      <label for="place_note">场地说明（选填）</label>
+      <label for="place_note">场地说明${opt}</label>
       <input id="place_note" maxlength="120" placeholder="例如：东门进，三楼左转" value="${esc(p.place_note ?? '')}">
 
-      <label for="participant_capacity">参与人数</label>
+      <label for="participant_capacity">参与人数${req}</label>
       <input id="participant_capacity" type="number" min="1" max="500" value="${Number(p.participant_capacity ?? 20)}">
+      <div class="hint">预计有多少学生参加（不含工作人员），只填 1–500 的整数。</div>`)}
 
-      <h2>劳动岗位</h2>
+      ${panel(4, `
       <div id="post-list">${posts.map((post, i) => postRowHtml(i, post)).join('')}</div>
-      <p><button type="button" class="ghost" id="add-post">＋ 添加岗位</button></p>
+      <p><button type="button" class="ghost" id="add-post">＋ 添加岗位</button></p>`)}
 
-      <label for="contact_phone">联系电话</label>
+      ${panel(5, `
+      <label for="contact_phone">联系电话${req}</label>
       <input id="contact_phone" maxlength="20" value="${esc(p.contact_phone ?? '')}">
       <div class="hint">只给审核人员看，不会展示给学生。</div>
 
-      <label for="poster-file">活动海报（选填）</label>
+      <label for="poster-file">活动海报${opt}</label>
       <input id="poster-file" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
       <div class="hint">JPG、PNG 或 WEBP，不超过 5MB；发布后在「活动招募」展示。补正或修改时，不选新图则保留原海报。</div>
 
-      <label for="guide_teacher_id-open">指导老师（必填）</label>
+      <label for="plan-file">活动申请方案附件${opt}</label>
+      <div class="hint">安全与应急等完整内容请写入活动申请方案附件：<a href="/api/application-plan-template" download>下载方案模板</a>，填写后上传给审核老师查看。</div>
+      <input id="plan-file" type="file" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="上传活动申请方案">`)}
+
+      ${panel(6, `
+      <label for="guide_teacher_id-open">指导老师${req}</label>
       ${teacherPicker('guide_teacher_id', 'guide-search', '指导老师', p.guide_teacher_id, teachers, true)}
       <div class="hint">默认与所选一级审核人相同；也可独立选择其他老师。</div>
       ${showReviewer ? `
-        <label for="reviewer-open">一级审核人</label>
+        <label for="reviewer-open">一级审核人${req}</label>
         ${teacherPicker('reviewer', 'reviewer-search', '一级审核人', p.reviewer_id, reviewers)}
-        <div class="hint">可选择全体老师（包括学工老师），不根据指导老师自动选择审核人。</div>` : ''}
-      <div class="hint" style="margin-top:12px">安全与应急等完整内容请写入活动申请方案附件：<a href="/api/application-plan-template" download>下载方案模板</a>，填写后上传给审核老师查看。</div>
-      <input id="plan-file" type="file" accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" aria-label="上传活动申请方案">
+        <div class="hint">可选择全体老师（包括学工老师），不根据指导老师自动选择审核人。</div>` : ''}`)}
 
-      <div class="row" style="margin-top:16px">
-        <button type="submit" id="submit-plan">保存并提交</button>
+      <div class="step-actions">
+        <button type="button" class="ghost" id="step-prev" hidden>上一步</button>
         <button type="button" class="ghost" id="save-draft">存为草稿</button>
-        <span class="tiny muted" id="draft-state" style="line-height:2.6"></span>
+        <span class="spacer"></span>
+        <button type="button" id="step-next">确定</button>
+        <button type="submit" id="submit-plan" hidden>保存并提交</button>
+        <span class="tiny muted" id="draft-state" role="status" aria-live="polite"></span>
       </div>
     </form>`;
 }
@@ -1427,9 +1461,186 @@ function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
   const list = document.getElementById('post-list');
   let rowCount = list.querySelectorAll('.post-row').length;
 
+  // ── 步骤条：顶部数字按钮点击跳转；底部「确定」先校验本节再进入下一步 ──
+  const panels = [...form.querySelectorAll('.step-panel')];
+  const stepBtns = [...form.querySelectorAll('.step-btn')];
+  const errBox = document.getElementById('step-error');
+  const prevBtn = document.getElementById('step-prev');
+  const nextBtn = document.getElementById('step-next');
+  const submitBtn = document.getElementById('submit-plan');
+  const lastStep = panels.length - 1;
+  let current = Math.min(Math.max(0, Number(state.planStep) || 0), lastStep);
+  let errorActive = false;
+  let visited = new Set([current]);
+  let shownMissing = [];
+
+  const scrollNav = () => {
+    const nav = form.querySelector('.step-nav');
+    if (nav && typeof nav.scrollIntoView === 'function') nav.scrollIntoView({ block: 'start' });
+  };
+  const paintSteps = () => {
+    panels.forEach((panel, i) => { panel.hidden = i !== current; });
+    stepBtns.forEach((btn, i) => {
+      btn.classList.toggle('current', i === current);
+      if (i === current) btn.setAttribute('aria-current', 'step'); else btn.removeAttribute('aria-current');
+    });
+    if (prevBtn) prevBtn.hidden = current === 0;
+    if (nextBtn) nextBtn.hidden = current === lastStep;
+    if (submitBtn) submitBtn.hidden = current !== lastStep;
+    state.planStep = current;
+  };
+  const goStep = (i, { scroll = true } = {}) => {
+    current = Math.min(Math.max(0, Number(i) || 0), lastStep);
+    visited.add(current);
+    paintSteps();
+    if (scroll) scrollNav();
+  };
+
+  const fieldText = (sel) => String(form.querySelector(sel)?.value ?? '').trim();
+  const stepOf = (el) => {
+    const pan = el && typeof el.closest === 'function' ? el.closest('[data-step-panel]') : null;
+    return pan ? Number(pan.dataset.stepPanel) : 0;
+  };
+  // 一次算出所有必填缺项；每步的「确定」只看本节，最后提交前看全部
+  const findMissing = () => {
+    const items = [];
+    const add = (label, el, message) => {
+      if (!el) return;
+      items.push({ label, el, message, step: stepOf(el) });
+    };
+    const required = [
+      ['#title', '活动主题', '请填写'],
+      ['#category', '活动类型', '请选择'],
+      ['#content', '活动内容与形式', '请填写'],
+      ['#process', '活动流程', '请填写'],
+      ['#start_at', '开始时间', '请选择'],
+      ['#end_at', '结束时间', '请选择'],
+      ['#place', '活动地址', '请填写'],
+      ['#participant_capacity', '参与人数', '请填写'],
+      ['#contact_phone', '联系电话', '请填写']
+    ];
+    for (const [sel, label, message] of required) {
+      if (!fieldText(sel)) add(label, form.querySelector(sel), message);
+    }
+    const startEl = form.querySelector('#start_at');
+    const endEl = form.querySelector('#end_at');
+    if (startEl && startEl.value && new Date(startEl.value).getTime() < Date.now() - 60_000) {
+      add('开始时间', startEl, '不能早于当前时间');
+    }
+    if (startEl && startEl.value && endEl && endEl.value && new Date(endEl.value).getTime() <= new Date(startEl.value).getTime()) {
+      add('结束时间', endEl, '必须晚于开始时间');
+    }
+    const capEl = form.querySelector('#participant_capacity');
+    if (capEl && String(capEl.value).trim() !== '') {
+      const n = Number(capEl.value);
+      if (!Number.isInteger(n) || n < 1 || n > 500) add('参与人数', capEl, '需为 1–500 的整数');
+    }
+    // 老师字段的可点控件是「选择老师」按钮，缺项时标在按钮上
+    const guideSel = form.querySelector('#guide_teacher_id');
+    if (guideSel && !guideSel.value) add('指导老师', form.querySelector('#guide_teacher_id-open'), '请选择');
+    const revSel = form.querySelector('#reviewer');
+    if (revSel && !revSel.value) add('一级审核人', form.querySelector('#reviewer-open'), '请选择');
+    form.querySelectorAll('.post-row').forEach((row, idx) => {
+      const no = idx + 1;
+      const get = (f) => row.querySelector(`[data-f="${f}"]`);
+      const nameEl = get('name'), dutiesEl = get('duties'), capRow = get('capacity'), hoursEl = get('hours');
+      if (nameEl && !String(nameEl.value).trim()) add(`岗位 ${no} · 岗位名称`, nameEl, '请填写');
+      if (dutiesEl && !String(dutiesEl.value).trim()) add(`岗位 ${no} · 职责范围`, dutiesEl, '请填写');
+      if (capRow) {
+        const n = Number(capRow.value);
+        if (String(capRow.value).trim() === '' || !Number.isInteger(n) || n < 1) add(`岗位 ${no} · 人数`, capRow, '请填写正整数');
+      }
+      if (hoursEl) {
+        const h = Number(hoursEl.value);
+        if (String(hoursEl.value).trim() === '' || !Number.isFinite(h) || h < 0.5) add(`岗位 ${no} · 劳动时`, hoursEl, '至少 0.5 小时');
+      }
+    });
+    return items;
+  };
+  const markInvalid = (items) => {
+    form.querySelectorAll('.invalid').forEach((el) => {
+      el.classList.remove('invalid');
+      el.removeAttribute('aria-invalid');
+    });
+    for (const it of items) {
+      if (!it.el || typeof it.el.classList?.add !== 'function') continue;
+      it.el.classList.add('invalid');
+      it.el.setAttribute('aria-invalid', 'true');
+    }
+  };
+  const paintBadges = (all) => {
+    const bad = new Set(all.map((it) => it.step));
+    stepBtns.forEach((btn, i) => {
+      btn.classList.toggle('missing', errorActive && bad.has(i) && visited.has(i));
+      btn.classList.toggle('done', errorActive && !bad.has(i) && visited.has(i));
+    });
+  };
+  const showMissing = (items) => {
+    shownMissing = items;
+    if (!errBox) return;
+    if (!items.length) { errBox.hidden = true; errBox.innerHTML = ''; return; }
+    errBox.hidden = false;
+    errBox.innerHTML = `还缺 ${items.length} 项，请先补齐：<ul class="missing-list">${items.map((it, i) => `<li><button type="button" class="link-btn" data-missing="${i}">${esc(it.label)}：${esc(it.message)}</button></li>`).join('')}</ul>`;
+    errBox.querySelectorAll('[data-missing]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = shownMissing[Number(btn.dataset.missing)];
+        if (!it) return;
+        goStep(it.step, { scroll: false });
+        if (it.el && typeof it.el.focus === 'function') it.el.focus();
+        if (it.el && typeof it.el.scrollIntoView === 'function') it.el.scrollIntoView({ block: 'center' });
+      });
+    });
+  };
+  const refreshValidation = () => {
+    if (!errorActive) return;
+    const all = findMissing();
+    const items = all.filter((it) => visited.has(it.step));
+    markInvalid(items);
+    showMissing(items);
+    paintBadges(all);
+  };
+  const validateStep = (stepIndex) => {
+    errorActive = true;
+    const all = findMissing();
+    const items = all.filter((it) => it.step === stepIndex);
+    markInvalid(items);
+    showMissing(items);
+    paintBadges(all);
+    return items;
+  };
+  const validateAll = () => {
+    errorActive = true;
+    visited = new Set(panels.map((_, i) => i));
+    const items = findMissing();
+    markInvalid(items);
+    paintBadges(items);
+    if (!items.length) { showMissing([]); return items; }
+    goStep(items[0].step, { scroll: false });
+    showMissing(items);
+    scrollNav();
+    return items;
+  };
+  if (nextBtn) nextBtn.addEventListener('click', () => {
+    if (current >= lastStep) return;
+    const items = validateStep(current);
+    if (items.length) { scrollNav(); return; }
+    goStep(current + 1);
+  });
+  if (prevBtn) prevBtn.addEventListener('click', () => { if (current > 0) goStep(current - 1); });
+  stepBtns.forEach((btn, i) => btn.addEventListener('click', () => goStep(i)));
+  // 在前几步按回车：等同点「确定」，不直接提交整张表
+  form.addEventListener('submit', (e) => {
+    if (current >= lastStep) return;
+    e.preventDefault();
+    const items = validateStep(current);
+    if (items.length) { scrollNav(); return; }
+    goStep(current + 1);
+  });
+
   document.getElementById('add-post').addEventListener('click', () => {
     list.insertAdjacentHTML('beforeend', postRowHtml(rowCount));
     rowCount += 1;
+    refreshValidation();
   });
 
   list.addEventListener('click', (e) => {
@@ -1440,6 +1651,7 @@ function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
       return;
     }
     e.target.closest('.post-row').remove();
+    refreshValidation();
   });
 
   const stateEl = document.getElementById('draft-state');
@@ -1506,7 +1718,9 @@ function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
   window.addEventListener('pagehide', state.flushDraft);
   document.addEventListener('visibilitychange', state.flushVisibility);
 
+  form.addEventListener('change', refreshValidation);
   form.addEventListener('input', () => {
+    refreshValidation();
     setState('正在保存…');
     stopDraftTimer();
     // 1.5 秒静默后保存，避免每敲一个字就发一次请求
@@ -1522,11 +1736,24 @@ function bindPlanForm({ applicationId = null, onDraftSaved } = {}) {
     save();
   });
 
-  return { save, read: () => readPlanForm(form), showErr: (t) => setState(t, true) };
+  const showErr = (t) => {
+    if (errBox) {
+      errBox.hidden = false;
+      errBox.textContent = t;
+    }
+    setState(t, true);
+    scrollNav();
+  };
+
+  // 回到上次停留的步骤（提交失败重画后仍停在最后一步；新打开则从第 1 步开始）
+  goStep(current, { scroll: false });
+
+  return { save, read: () => readPlanForm(form), showErr, validateAll, isLastStep: () => current === lastStep, goStep };
 }
 
 // ── 申请活动（新建） ────────────────────────────────────────────────────
 async function renderApplyForm(message = '', isError = false) {
+  if (!isError) state.planStep = 0;   // 新打开从第 1 步开始；提交失败重画则留在原步骤
   const { items: teachers } = await api('/api/staff');
   let reviewers = [];
   try { ({ items: reviewers } = await api('/api/reviewers')); } catch { /* 无审核人时提示 */ }
@@ -1560,8 +1787,11 @@ async function renderApplyForm(message = '', isError = false) {
   const applyCtl = bindPlanForm({ applicationId: null });
 
   document.getElementById('plan-form').addEventListener('submit', async (e) => {
+    if (e.defaultPrevented) return;   // 前几步按回车由步骤条拦下并进入下一步，不算提交
     e.preventDefault();
+    if (!applyCtl.isLastStep()) return;
     const form = e.target;
+    if (applyCtl.validateAll().length) return;   // 一次列出所有缺项并跳回第一个未填完的步骤
     const reviewerId = Number(document.getElementById('reviewer')?.value);
     if (!reviewerId && !isTeachingStaff(state.user)) { applyCtl.showErr('请选择一个一级审核人。'); return; }
     const badTime = checkSchedule(form);
@@ -1867,6 +2097,7 @@ async function renderApplicationDetail(id, message = '', isError = false) {
 
 // ── 补正编辑 ────────────────────────────────────────────────────────────
 async function renderResubmitForm(id, message = '', isError = false) {
+  if (!isError) state.planStep = 0;
   let item;
   try {
     ({ item } = await api(`/api/applications/${id}`));
@@ -1914,7 +2145,10 @@ async function renderResubmitForm(id, message = '', isError = false) {
   const reCtl = bindPlanForm({ applicationId: id });
 
   document.getElementById('plan-form').addEventListener('submit', async (e) => {
+    if (e.defaultPrevented) return;
     e.preventDefault();
+    if (!reCtl.isLastStep()) return;
+    if (reCtl.validateAll().length) return;
     const badTime = checkSchedule(e.target);
     if (badTime) { reCtl.showErr(badTime); return; }
     const btn = document.getElementById('submit-plan');
@@ -1937,6 +2171,7 @@ async function renderResubmitForm(id, message = '', isError = false) {
 
 // ── 修改稿（已发布只能改时间与地点） ──────────────────────────────────
 async function renderRevisionForm(id, message = '', isError = false) {
+  if (!isError) state.planStep = 0;
   let item;
   try {
     ({ item } = await api(`/api/applications/${id}`));
@@ -2040,7 +2275,10 @@ async function renderRevisionForm(id, message = '', isError = false) {
 
   const ctl = bindPlanForm({ applicationId: id });
   document.getElementById('plan-form').addEventListener('submit', async (e) => {
+    if (e.defaultPrevented) return;
     e.preventDefault();
+    if (!ctl.isLastStep()) return;
+    if (ctl.validateAll().length) return;
     const badTime = checkSchedule(e.target);
     if (badTime) { ctl.showErr(badTime); return; }
     const btn = document.getElementById('submit-plan');

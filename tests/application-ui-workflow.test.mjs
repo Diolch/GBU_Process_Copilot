@@ -74,3 +74,20 @@ test('我的报名：已录取活动进入精简安排页，未录取仍走原�
   // 安排页不出现招募流程、岗位表、报名入口与取消报名
   for(const text of ['参加这个活动会经过什么','post-apply','participant-apply','enroll-cancel','报名截止','劳动岗位']) assert.ok(!detail.includes(text),text);
 });
+
+test('申请表单分步骤：顶部 1–7 数字按钮、一次只显示一个面板、必填标记齐全',()=>{
+  const {c}=context();
+  vm.runInContext(src.slice(src.indexOf('function planFormHtml('),src.indexOf('/** 提交前先在本页')),c);
+  const html=vm.runInContext("planFormHtml({}, {reviewers:[{id:2,name:'张老师'}],teachers:[{id:2,name:'张老师'}],showReviewer:true})",c);
+  assert.equal((html.match(/class="step-btn"/g)||[]).length,7);
+  assert.equal((html.match(/data-step-panel=/g)||[]).length,7);
+  assert.equal((html.match(/data-step-panel="\d"+[^>]* hidden/g)||[]).length,6);
+  assert.ok(html.includes('id="step-error"'));
+  assert.ok(html.includes('novalidate'));
+  assert.ok((html.match(/class="req-mark req"/g)||[]).length>=10);
+  assert.ok((html.match(/class="req-mark opt"/g)||[]).length>=3);
+  for(const id of ['step-prev','step-next','submit-plan','save-draft','draft-state']) assert.ok(html.includes(`id="${id}"`),id);
+  // 每个面板都有对应的步骤标题（标题写这一步要填的字段名，且含「活动时间」「劳动岗位」字样供旧检查识别）
+  for(const title of ['活动主题与类型','活动内容与流程','活动时间','活动地点与人数','劳动岗位','联系电话与附件','指导老师与审核人']) assert.ok(html.includes(`</span>${title}</h2>`),title);
+  assert.ok(!html.includes('基本信息</h2>'), '不用概括名做标题');
+});

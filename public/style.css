@@ -19,6 +19,8 @@ html, body {
   background: var(--bg);
   color: var(--ink);
   font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 a { color: var(--accent); text-decoration: none; }
@@ -323,3 +325,79 @@ button.tiny { padding: 5px 12px; font-size: 12px; }
 .feedback-q .check { margin: 0 14px 0 0; }
 .feedback-dialog .check { margin: 12px 0 0; }
 .feedback-dialog .notice { margin: 8px 0 0; }
+
+/* 仅供读屏软件读出的标签（隐藏 select 的 label 关联用） */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* 申请表单：顶部步骤条（数字按钮可点击跳转）+ 一次只显示当前步骤的面板 */
+.step-nav { margin: 2px 0 10px; scroll-margin-top: 112px; }
+.step-list { display: flex; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.step-list li { flex: 1 1 0; display: flex; justify-content: center; }
+.step-btn {
+  width: 100%; max-width: 40px; aspect-ratio: 1 / 1; height: auto; min-height: 0;
+  padding: 0; border-radius: 50%;
+  background: #fff; color: var(--muted); border: 1px solid var(--line);
+  font-size: 14px; font-weight: 500; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.step-btn:hover { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.step-btn.current { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.step-btn.done { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.step-btn.missing { color: var(--danger); border-color: var(--danger); }
+.step-btn.current.missing { background: var(--danger); border-color: var(--danger); color: #fff; }
+.step-panel[hidden] { display: none; }
+.step-title { font-size: 17px; margin: 6px 0 4px; display: flex; align-items: baseline; gap: 8px; }
+.step-title .step-no { font-size: 12px; font-weight: 500; color: var(--accent); letter-spacing: 0.02em; }
+.step-desc { margin: 0 0 6px; }
+.req-mark { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 18px; font-weight: 500; vertical-align: 1px; }
+.req-mark.req { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.req-mark.opt { color: var(--muted); background: #efefec; font-weight: 400; }
+input.invalid, select.invalid, textarea.invalid { border-color: var(--danger); box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
+button.invalid { border-color: var(--danger); color: var(--danger); }
+.missing-list { margin: 6px 0 0; padding-left: 18px; }
+.missing-list li { margin: 4px 0; }
+.link-btn { background: none; border: 0; padding: 0; min-height: 0; color: inherit; font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+.step-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.step-actions .spacer { flex: 1 1 0; }
+.step-actions #draft-state { flex: 1 0 100%; order: 9; }
+
+/* 手机端：≤640px 统一放大字号与触控面积，桌面端（>640px）保持原样。
+   输入框 16px 是为了避免手机浏览器聚焦输入框时自动放大整页。 */
+@media (max-width: 640px) {
+  html, body { font-size: 16px; line-height: 1.65; }
+  h1 { font-size: 21px; }
+  h2 { font-size: 18px; }
+  .brand { font-size: 17px; }
+  .nav a { font-size: 15px; }
+  .muted { font-size: 14px; }
+  .tiny { font-size: 13px; }
+  .hint { font-size: 13px; line-height: 1.55; }
+  .crumbs a { font-size: 14px; }
+  .empty { font-size: 15px; }
+  .notice { font-size: 15px; }
+  .toast { font-size: 15px; }
+  label, label.check { font-size: 15px; }
+  input, select, textarea { font-size: 16px; min-height: 44px; padding: 10px 12px; }
+  textarea { min-height: 96px; }
+  input[type="checkbox"], input[type="radio"] { min-height: 0; width: 20px; height: 20px; padding: 0; }
+  button { font-size: 16px; min-height: 44px; padding: 10px 16px; }
+  button.tiny { font-size: 14px; min-height: 40px; padding: 6px 12px; }
+  .badge { font-size: 13px; }
+  .badge.tiny { font-size: 12px; }
+  .chip-count { font-size: 12px; }
+  .filter-chip { font-size: 15px; }
+  .source-card { font-size: 16px; }
+  .quick-qr-link { font-size: 15px; min-height: 44px; }
+  .req-mark { font-size: 12px; line-height: 20px; }
+  .step-btn { font-size: 15px; }
+  .step-title { font-size: 19px; }
+  /* 宽表格在窄屏改为横向滑动，不再把列压窄 */
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; font-size: 15px; }
+  th { font-size: 14px; }
+  /* 申请表单里并排的字段（开始/结束时间、人数/劳动时）在手机上改为上下单列 */
+  .form-grid { flex-direction: column; align-items: stretch; gap: 0; }
+  .form-grid > div { width: 100%; }
+  .step-actions .spacer { display: none; }
+  .step-actions #step-next, .step-actions #submit-plan { flex: 1 0 100%; }
+  .feedback-dialog, .teacher-picker { padding: 16px; }
+}
