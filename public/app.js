@@ -351,6 +351,8 @@ function openFeedbackDialog() {
 
 // ── 登录 ────────────────────────────────────────────────────────────────
 function renderLogin(message = '') {
+  // [内测补丁] 选择账号登录：补丁启用时接管登录页，服务端未启用时自动退回下方原表单；正式版删除本行与补丁文件。
+  if (window.__demoAccountPicker?.render?.(app, message, renderLogin)) return;
   app.innerHTML = `
     <div class="login-box"><div class="card">
       <h1 style="margin-top:0">登录</h1>

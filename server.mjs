@@ -52,6 +52,8 @@ import {
 } from './modules/views.mjs';
 import { cancelEnrollment } from './modules/recruitment.mjs';
 import { submitFeedback, listFeedback } from './modules/feedback.mjs';
+// [内测补丁] 选择账号登录（演示用）；正式版删除本行、下方 install 调用与 patches/ 目录
+import { installDemoAccountPicker } from './patches/demo-account-picker.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, 'public');
@@ -111,6 +113,8 @@ const BOOT = new Date().toISOString();
 const BOOT_ID = Math.random().toString(36).slice(2, 8);
 
 const router = createRouter();
+// [内测补丁] 选择账号登录：仅演示环境且 patches/ENABLED 存在时注册接口，否则不注册、原登录行为不变
+installDemoAccountPicker({ router, db, dataEnv: DATA_ENV });
 
 // ── 健康检查：只读，不写任何业务数据 ────────────────────────────────────
 // 平台部署自检会请求根路径两次，所以根路径不能有副作用；这条单独做，且只读。

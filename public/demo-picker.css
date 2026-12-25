@@ -1,0 +1,70 @@
+/* ⚠ 内测补丁：选择账号登录页样式（演示用，正式版整体删除）
+   复用 style.css 里的配色变量、.badge 与 .notice，只补选择账号页自己的布局。 */
+
+.login-box.picker-box { max-width: 680px; margin: 5vh auto; }
+.picker-box .card { padding: 24px; }
+
+.picker-kicker { margin-bottom: 2px; }
+.picker-box h1 { margin: 6px 0 2px; }
+.picker-sub { margin: 0 0 6px; }
+.picker-state { margin: 14px 0 4px; }
+
+.picker-group { margin: 18px 0 0; }
+.picker-group-title {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--ink);
+}
+.picker-count { color: var(--muted); font-weight: 400; font-size: 12px; }
+.picker-caption { margin-left: auto; color: var(--muted); font-weight: 400; font-size: 12px; }
+
+.picker-accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+/* 覆盖全局 button 的实心主色样式：账号卡片是白底描边的可点块 */
+.picker-account {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  width: 100%; min-height: 64px; padding: 11px 13px;
+  background: #fff; color: var(--ink); text-align: left;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+.picker-account:hover:not(:disabled) { border-color: var(--accent); background: #f7faf8; }
+.picker-account:active:not(:disabled) { transform: translateY(1px); }
+.picker-account:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
+.picker-account:disabled { cursor: progress; opacity: 0.65; }
+.picker-account.busy { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
+.picker-account-main { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; width: 100%; }
+.picker-account-name { font-weight: 600; font-size: 16px; line-height: 1.3; }
+.picker-account-no { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.picker-account-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+/* 每张账号卡片上的「N 台设备」：0 台为灰，1 台及以上用主色高亮；数字等宽避免跳动 */
+.picker-account-devices {
+  margin-left: auto; flex: 0 0 auto;
+  padding: 1px 8px; border-radius: 999px;
+  font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: var(--muted); border: 1px solid var(--line); background: #fafaf8;
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+}
+.picker-account-devices.on {
+  color: var(--accent); font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: #f2f7f4;
+}
+#picker-total-devices { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+.picker-foot {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 20px 0 0; padding-top: 14px; border-top: 1px solid var(--line);
+}
+.picker-foot a { font-size: 14px; }
+.picker-back { margin: 14px 0 0; }
+
+@media (max-width: 640px) {
+  .login-box.picker-box { margin: 12px auto; }
+  .picker-box .card { padding: 18px 16px; }
+  .picker-accounts { grid-template-columns: 1fr; }
+  .picker-account { min-height: 58px; padding: 12px 14px; }
+  .picker-account-name { font-size: 17px; }
+  .picker-account-no { font-size: 14px; }
+  .picker-account-devices { font-size: 13px; line-height: 20px; }
+  .picker-group-title { font-size: 16px; }
+  .picker-caption { display: none; }
+  .picker-foot a { font-size: 15px; }
+}
