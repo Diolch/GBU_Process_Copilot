@@ -596,6 +596,7 @@ export function publicView(db, activityId) {
   if (!pub) return null;
 
   const offset = schoolOffset(db);
+  const owner = db.one('SELECT name FROM users WHERE id = ?', act.owner_id);
   const body = JSON.parse(pub.public_payload);
   delete body.posts;
   delete body.place;
@@ -606,6 +607,7 @@ export function publicView(db, activityId) {
   return {
     ...body,
     activityId: act.id,
+    ownerName: owner?.name ?? null,
     status: act.status,
     publicationVersion: pub.version,
     publishedAt: pub.published_at,

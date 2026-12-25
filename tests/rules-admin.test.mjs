@@ -146,3 +146,23 @@ test('不存在的规则给 404，非管理员给 403', () => {
   assert.throws(() => updateRule(db, stu, { key: 'labor_time.unit_hours', value: 1 }), /只有管理员/);
   assert.throws(() => resetRule(db, stu, { key: 'labor_time.unit_hours' }), /只有管理员/);
 });
+
+test('数字规则最小值为 0：任何数字规则不收负数，0 可保存；密码最短长度仍为 6–64', () => {
+  const { db, admin } = setup();
+  const numericKeys = DEFAULT_RULES.filter((r) => typeof r.value === 'number').map((r) => r.key);
+  assert.ok(numericKeys.length >= 10);
+  for (const key of numericKeys) {
+    assert.throws(() => updateRule(db, admin, { key, value: -1 }), /负数|6–64|非负整数/, key);
+  }
+  for (const key of [
+    'enrollment.worker_close_hours_before_start', 'enrollment.participant_close_hours_before_start',
+    'activity.publish_minimum_lead_minutes', 'activity.revise_deadline_hours',
+    'activity.cancel_deadline_hours', 'activity.schedule_adjust_limit',
+    'academic_year.start_month', 'academic_year.start_day', 'checkin.max_window'
+  ]) {
+    assert.equal(updateRule(db, admin, { key, value: 0 }).value, 0, `${key} 应允许 0`);
+  }
+  assert.throws(() => updateRule(db, admin, { key: 'password.min_length', value: 0 }), /6–64/);
+  assert.equal(updateRule(db, admin, { key: 'password.min_length', value: 6 }).value, 6);
+  db.close();
+});

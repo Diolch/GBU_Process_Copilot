@@ -147,6 +147,7 @@ test('公开快照不含联系电话与预算', () => {
   assert.equal(text.includes('13800000000'), false);
   assert.equal(text.includes('预算 200'), false);
   assert.equal(view.placeNote, '东门进，三楼左转', '场地注释学生可见');
+  assert.equal(view.ownerName, '负责人', '活动详情显示负责人姓名');
   db.close();
 });
 

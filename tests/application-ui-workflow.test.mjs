@@ -91,3 +91,24 @@ test('申请表单分步骤：顶部 1–7 数字按钮、一次只显示一个�
   for(const title of ['活动主题与类型','活动内容与流程','活动时间','活动地点与人数','劳动岗位','联系电话与附件','指导老师与审核人']) assert.ok(html.includes(`</span>${title}</h2>`),title);
   assert.ok(!html.includes('基本信息</h2>'), '不用概括名做标题');
 });
+
+test('活动详情显示负责人姓名、整张活动卡片可点击、群码图片限定在边框内且可长按下载',()=>{
+  assert.ok(src.includes('负责人：${esc(item.ownerName)}'), 'detail page shows owner name');
+  assert.ok(src.includes('class="card activity-card'));
+  assert.ok(src.includes('class="activity-title-link"'));
+  const css=fs.readFileSync(new URL('../public/style.css', import.meta.url),'utf8');
+  assert.ok(css.includes('.activity-title-link::after'));
+  assert.ok(css.includes("content: ''; position: absolute; inset: 0"));
+  const qr=css.slice(css.indexOf('.group-qr-img {'), css.indexOf('}', css.indexOf('.group-qr-img {')));
+  assert.match(qr,/max-width: min\(240px, 100%\)/);
+  assert.match(qr,/max-height: 240px/);
+  assert.match(qr,/object-fit: contain/);
+  assert.match(qr,/-webkit-touch-callout: default/);
+  assert.ok(!/activity-group-qr[^`]*style="max-width/.test(src), 'no inline overflow size');
+  assert.equal((src.match(/class="group-qr-img"/g)||[]).length, 4);
+});
+
+test('批量导入劳动时页面说明名单格式',()=>{
+  const block=src.slice(src.indexOf('async function renderHoursImport'), src.indexOf('async function renderAdmin('));
+  for(const text of ['名单每行三列：学号、姓名、年级','八位数字','已在系统名册里','任一行校验失败，整份不导入','.csv']) assert.ok(block.includes(text),text);
+});

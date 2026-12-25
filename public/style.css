@@ -401,3 +401,30 @@ button.invalid { border-color: var(--danger); color: var(--danger); }
   .step-actions #step-next, .step-actions #submit-plan { flex: 1 0 100%; }
   .feedback-dialog, .teacher-picker { padding: 16px; }
 }
+
+/* 活动招募列表卡片：点整张卡片都能进活动详情。
+   做法是标题链接的 ::after 铺满卡片作为点击层，卡片内的其他链接/按钮抬到上层保持可点。 */
+.activity-card { position: relative; cursor: pointer; }
+.activity-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.activity-card .activity-title-link::after { content: ''; position: absolute; inset: 0; }
+.activity-card a:not(.activity-title-link), .activity-card button { position: relative; z-index: 1; }
+
+/* 活动群码展示图：限定在自身边框和所在卡片内，不撑破版面；
+   仍是普通 img（无遮罩、无覆盖层），手机可长按保存图片。 */
+.group-qr-img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(240px, 100%);
+  max-height: 240px;
+  object-fit: contain;
+  box-sizing: border-box;
+  margin: 8px 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  -webkit-touch-callout: default;
+  -webkit-user-select: auto;
+  user-select: auto;
+}

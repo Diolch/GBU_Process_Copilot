@@ -161,10 +161,9 @@ export function updateRule(db, actor, { key, value } = {}) {
     if (Number.isInteger(def.value)) {
       ensure(Number.isInteger(next), `${META[key]?.[0] ?? key} 要填整数`, 400, 'BAD_TYPE');
     }
+    // 管理员可调的数字规则最小值为 0：一律不允许负数；密码最短长度保留 6–64 的安全下限。
     if (key === 'password.min_length') ensure(next >= 6 && next <= 64, '密码最短长度应在 6–64 之间', 400, 'OUT_OF_RANGE');
-    if (key.endsWith('_close_hours_before_start')) {
-      ensure(next >= 0, `${META[key]?.[0] ?? key} 不能为负数`, 400, 'OUT_OF_RANGE');
-    }
+    else ensure(next >= 0, `${META[key]?.[0] ?? key} 不能为负数`, 400, 'OUT_OF_RANGE');
     // 签到窗口相关：都是「分钟」的整数，且不能是负数；上限给一个宽松硬顶防止写错
     if (key.startsWith('checkin.')) {
       ensure(Number.isInteger(next) && next >= 0, `${META[key]?.[0] ?? key} 要填非负整数（分钟）`, 400, 'BAD_TYPE');

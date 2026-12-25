@@ -586,10 +586,10 @@ async function renderActivities() {
   const body = visible.length === 0
     ? `<div class="empty">${emptyText}${filter ? ' <button type="button" class="ghost tiny" data-category-clear>查看全部活动</button>' : ''}</div>`
     : visible.map((a) => `
-      <div class="card${a.posterUrl ? ' recruitment-with-poster' : ''}" data-recruitment-end="${esc(a.endAt)}" data-recruitment-until="${esc(a.recruitmentUntil)}">
+      <div class="card activity-card${a.posterUrl ? ' recruitment-with-poster' : ''}" data-recruitment-end="${esc(a.endAt)}" data-recruitment-until="${esc(a.recruitmentUntil)}">
         ${a.posterUrl ? `<img class="recruitment-poster" src="${esc(a.posterUrl)}" alt="${esc(a.title)}海报" loading="lazy"><div class="recruitment-card-content">` : ''}
         <div class="spread">
-          <h3><a href="#/activities/${a.activityId}">${esc(a.title)}</a></h3>
+          <h3><a class="activity-title-link" href="#/activities/${a.activityId}">${esc(a.title)}</a></h3>
           <span data-recruitment-status class="badge ${a.recruitmentStopped ? 'warn' : 'ok'}">${esc(a.recruitmentStatus)}</span>
         </div>
         <div class="muted">${esc(a.timeText ?? `${a.startText} – ${a.endText}`)}</div>
@@ -717,7 +717,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
     ${notice(message, isError ? 'error' : '')}
     ${backLink('#/activities', '活动列表')}
     <h1>${esc(item.title)}</h1>
-    ${item.category ? `<p class="tiny muted" style="margin-top:-6px">活动分类：${esc(categoryName(item.category))}</p>` : ''}
+    ${(item.category || item.ownerName) ? `<p class="tiny muted" style="margin-top:-6px">${item.category ? `活动分类：${esc(categoryName(item.category))}` : ''}${item.category && item.ownerName ? ' · ' : ''}${item.ownerName ? `负责人：${esc(item.ownerName)}` : ''}</p>` : ''}
     ${item.posterUrl ? `<div class="card"><img class="recruitment-poster" src="${esc(item.posterUrl)}" alt="活动海报"></div>` : ''}
     <div class="card">
       <div><strong>${esc(item.timeText ?? `${item.startText} – ${item.endText}`)}</strong></div>
@@ -769,7 +769,7 @@ async function renderActivityDetail(id, message = '', isError = false) {
     ${item.groupLink ? `
       <h2>群入口</h2>
       <div class="card">
-        ${item.groupLink.qrAttachmentId ? `<p><img src="/api/activity-group-qr/${item.groupLink.qrAttachmentId}" alt="群聊二维码" style="max-width:240px;max-height:240px"></p>` : ''}
+        ${item.groupLink.qrAttachmentId ? `<p><img class="group-qr-img" src="/api/activity-group-qr/${item.groupLink.qrAttachmentId}" alt="群聊二维码"></p>` : ''}
         ${item.groupLink.url ? `<p><a href="${esc(item.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a></p>` : ''}
         ${item.groupLink.note ? `<p class="tiny muted">${esc(item.groupLink.note)}</p>` : ''}
       </div>` : ''}
@@ -834,7 +834,7 @@ async function renderMyEnrollments(message = '', isError = false) {
           <span class="badge ${it.checkin?.checkedOut ? 'ok' : ''}">${it.checkin?.checkedOut ? '已签退' : '未签退'}</span>
         </div>` : ''}
       ${it.eligibilityNote ? `<div class="tiny muted">说明：${esc(it.eligibilityNote)}</div>` : ''}
-      ${it.groupLink ? `<div style="margin-top:8px">${it.groupLink.qrAttachmentId ? `<p><img src="/api/activity-group-qr/${it.groupLink.qrAttachmentId}" alt="群聊二维码" style="max-width:200px;max-height:200px"></p>` : ''}${it.groupLink.url ? `<a href="${esc(it.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a>` : ''}${it.groupLink.note ? `<div class="tiny muted">${esc(it.groupLink.note)}</div>` : ''}</div>` : ''}
+      ${it.groupLink ? `<div style="margin-top:8px">${it.groupLink.qrAttachmentId ? `<p><img class="group-qr-img" src="/api/activity-group-qr/${it.groupLink.qrAttachmentId}" alt="群聊二维码"></p>` : ''}${it.groupLink.url ? `<a href="${esc(it.groupLink.url)}" target="_blank" rel="noopener">加入群聊</a>` : ''}${it.groupLink.note ? `<div class="tiny muted">${esc(it.groupLink.note)}</div>` : ''}</div>` : ''}
       ${['pending', 'admitted', 'waitlisted'].includes(it.status) ? (it.canCancel
         ? `<div class="row" style="margin-top:8px;align-items:center"><button class="ghost danger enroll-cancel" data-cancel-enrollment="${it.enrollmentId}">取消报名</button><span class="tiny muted" style="line-height:2.6">${it.cancelDeadlineText ? `请在 ${esc(it.cancelDeadlineText)} 前取消` : '报名截止前可取消'}</span></div>`
         : '<div class="tiny muted" style="margin-top:8px">报名已截止，不能取消报名。</div>') : ''}
@@ -898,7 +898,7 @@ async function renderMyEnrollmentDetail(enrollmentId) {
   const groupBlock = gl ? `
     <h2>群入口</h2>
     <div class="card">
-      ${gl.qrAttachmentId ? `<p><img src="/api/activity-group-qr/${gl.qrAttachmentId}" alt="群聊二维码" style="max-width:240px;max-height:240px"></p>` : ''}
+      ${gl.qrAttachmentId ? `<p><img class="group-qr-img" src="/api/activity-group-qr/${gl.qrAttachmentId}" alt="群聊二维码"></p>` : ''}
       ${gl.url ? `<p><a href="${esc(gl.url)}" target="_blank" rel="noopener">加入群聊</a></p>` : ''}
       ${gl.note ? `<p class="tiny muted" style="margin-bottom:0">${esc(gl.note)}</p>` : ''}
     </div>` : '';
@@ -1153,7 +1153,7 @@ async function renderMessages(message = '', isError = false, onlyUnread = false)
     ${notice(message, isError ? 'error' : '')}
     <h1>消息</h1>
     <div class="spread">
-      <p class="muted" style="margin:0">共 ${(data.items ?? []).length} 条${onlyUnread ? '未读' : ''}通知。系统只在有事发生时通知你，不发例行提醒。</p>
+      <p class="muted" style="margin:0">共 ${(data.items ?? []).length} 条${onlyUnread ? '未读' : ''}通知。</p>
       <div class="row">
         <a class="tiny" href="#/my/messages${onlyUnread ? '' : '/unread'}">${onlyUnread ? '看全部' : '只看未读'}</a>
         ${state.unread > 0 ? '<button class="ghost tiny" id="msg-all">全部标为已读</button>' : ''}
@@ -1301,8 +1301,7 @@ function planFormHtml(p = {}, { reviewers = [], teachers = reviewers, showReview
 08:45 集合签到（图书馆门前）
 09:00 分组作业
 11:30 回收物资
-11:45 签退解散">${esc(p.process ?? '')}</textarea>
-      <div class="hint">按回车换行最稳；用分号、逗号或「→」分隔也能识别。必须包含集合、签到、签退、解散——签到签退决定劳动时能不能被认定。</div>`)}
+11:45 签退解散">${esc(p.process ?? '')}</textarea>`)}
 
       ${panel(2, `
       <div class="row form-grid">
@@ -2715,7 +2714,7 @@ async function renderManageDetail(id, message = '', isError = false, skipQrJump 
       ${['worker', 'participant'].map((kind) => {
         const label = kind === 'worker' ? '工作群码' : '参与群码';
         const link = groupLinks[kind];
-        return `<div style="margin-top:12px"><strong>${label}</strong>${link?.qrAttachmentId ? `<div><img src="/api/activity-group-qr/${link.qrAttachmentId}" alt="${label}" style="max-width:180px;max-height:180px"></div>` : '<div class="tiny muted">尚未上传</div>'}<input id="manage-${kind}-qr" type="file" accept="image/png,image/jpeg,image/webp"><button class="ghost tiny manage-qr-save" data-kind="${kind}" style="margin-left:8px">保存${label}</button><span class="tiny muted" id="manage-${kind}-qr-state" style="margin-left:8px"></span></div>`;
+        return `<div style="margin-top:12px"><strong>${label}</strong>${link?.qrAttachmentId ? `<div><img class="group-qr-img" src="/api/activity-group-qr/${link.qrAttachmentId}" alt="${label}"></div>` : '<div class="tiny muted">尚未上传</div>'}<input id="manage-${kind}-qr" type="file" accept="image/png,image/jpeg,image/webp"><button class="ghost tiny manage-qr-save" data-kind="${kind}" style="margin-left:8px">保存${label}</button><span class="tiny muted" id="manage-${kind}-qr-state" style="margin-left:8px"></span></div>`;
       }).join('')}
     </div>`;
     const reportForm = isOwnerHere ? `
@@ -3230,6 +3229,7 @@ async function renderHoursImport() {
     <h1>批量导入劳动时</h1>
     <p class="muted">补录已核实的过往劳动时，导入后直接形成正式记录，不用于活动结束后的学工审核。同一活动名称、日期和学号不会重复导入；任一行有误则整份不写入。单次最多 5000 人。</p>
     <div class="card">
+      <p class="muted">名单每行三列：学号、姓名、年级（逗号分隔，第一行表头「学号,姓名,年级」可留可删）。学号必须是八位数字，且已在系统名册里（只核对学号，不新建账号）；同一份名单里学号不能重复；年级可留空，多余列不保存。支持 <code>.csv</code> 文件（UTF-8 可直接读，Excel 另存的 GBK 也能识别）或直接粘贴名单。任一行校验失败，整份不导入。</p>
       <label for="hours-title">活动名称</label><input id="hours-title" maxlength="120">
       <label for="hours-date">活动日期</label><input id="hours-date" type="date">
       <label for="hours-value">每人劳动时（小时）</label><input id="hours-value" type="number" min="0.01" max="24" step="any">
@@ -3338,7 +3338,7 @@ async function renderAdmin(message = '', isError = false) {
            <option value="false" ${r.value === false ? 'selected' : ''}>关</option>
          </select>`
       : r.type === 'number'
-        ? `<input data-rule-input="${esc(r.key)}" type="number" step="any" value="${r.value ?? ''}" style="max-width:120px">`
+        ? `<input data-rule-input="${esc(r.key)}" type="number" step="any" min="0" value="${r.value ?? ''}" style="max-width:120px">`
         : `<input data-rule-input="${esc(r.key)}" value="${esc(r.value ?? '')}" placeholder="未设定" style="max-width:260px">`;
     const statusCls = r.status === 'confirmed' ? 'ok' : r.status === 'unconfirmed' ? 'warn' : '';
     return `
