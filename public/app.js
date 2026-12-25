@@ -191,6 +191,7 @@ function layout(inner, active) {
     <div class="topbar"><div class="wrap">
       <span class="brand">劳动时平台</span>
       <span class="userbox"><span class="muted tiny">${esc(u.name)}</span>
+        ${isAdmin(u) ? '' : '<button class="ghost tiny" id="feedback-open">反馈</button>'}
         <button class="ghost tiny" id="logout">退出</button></span>
       <nav class="nav">
         ${items.map(([href, label, key]) => {
@@ -245,6 +246,8 @@ function stopDraftTimer() {
 }
 
 function bindLogout() {
+  const fbBtn = document.getElementById('feedback-open');
+  if (fbBtn) fbBtn.addEventListener('click', () => openFeedbackDialog());
   const btn = document.getElementById('logout');
   if (!btn) return;
   btn.addEventListener('click', async () => {
@@ -254,6 +257,96 @@ function bindLogout() {
     location.hash = '';
     renderLogin();
   });
+}
+
+// ── 反馈问卷（右上角入口；管理员不显示） ────────────────────────────────
+// 弹出式对话框：1、2 题 1–5 分评分，第 3 题选填（最多 500 字），可勾选匿名提交。
+// 可多次提交；匿名时后端不保存账号，管理员看不到提交人。
+const FEEDBACK_COMMENT_MAX = 500;
+function feedbackScoreChoices(name) {
+  return [1, 2, 3, 4, 5].map((n) => `
+    <label class="check" style="margin:0 14px 0 0;cursor:pointer">
+      <input type="radio" name="${name}" value="${n}"> ${n} 分
+    </label>`).join('');
+}
+
+function openFeedbackDialog() {
+  document.querySelector('dialog.feedback-dialog')?.remove();
+  const dialog = document.createElement('dialog');
+  dialog.className = 'feedback-dialog';
+  dialog.setAttribute('aria-label', '网站反馈问卷');
+  dialog.innerHTML = `
+    <h2 style="margin-top:0">网站反馈问卷</h2>
+    <p class="muted" style="margin-top:0">共 3 题，约 1 分钟。第 1、2 题按 1–5 分评分（1 分最低，5 分最高）；第 3 题选填，最多 ${FEEDBACK_COMMENT_MAX} 字。</p>
+    <form id="feedback-form" novalidate>
+      <div class="feedback-q">
+        <div><strong>1. 您觉得该网站是否容易操作？</strong></div>
+        <div class="row" style="margin-top:6px">${feedbackScoreChoices('easeScore')}</div>
+      </div>
+      <div class="feedback-q">
+        <div><strong>2. 该网站是否满足了您的需求？</strong></div>
+        <div class="row" style="margin-top:6px">${feedbackScoreChoices('needScore')}</div>
+      </div>
+      <div class="feedback-q">
+        <div><strong>3. 您有什么其他建议吗？</strong> <span class="tiny muted">（选填）</span></div>
+        <textarea id="feedback-comment" rows="4" placeholder="请输入你的建议（最多 ${FEEDBACK_COMMENT_MAX} 字）"></textarea>
+        <div class="tiny muted" id="feedback-comment-count" style="margin-top:4px">0 / ${FEEDBACK_COMMENT_MAX}</div>
+      </div>
+      <label class="check"><input type="checkbox" id="feedback-anonymous"> 匿名提交 <span class="tiny muted">（勾选后管理员看不到你的账号）</span></label>
+      <div id="feedback-error" role="alert"></div>
+      <div class="row" style="margin-top:12px;justify-content:flex-end">
+        <button type="button" class="ghost" id="feedback-cancel">取消</button>
+        <button type="submit" id="feedback-submit">提交</button>
+      </div>
+    </form>`;
+  document.body.appendChild(dialog);
+
+  const form = dialog.querySelector('#feedback-form');
+  const errorBox = dialog.querySelector('#feedback-error');
+  const textarea = dialog.querySelector('#feedback-comment');
+  const counter = dialog.querySelector('#feedback-comment-count');
+  const submitBtn = dialog.querySelector('#feedback-submit');
+
+  const updateCount = () => { counter.textContent = `${[...textarea.value].length} / ${FEEDBACK_COMMENT_MAX}`; };
+  textarea.addEventListener('input', updateCount);
+  dialog.querySelector('#feedback-cancel').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove());
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const ease = form.querySelector('input[name="easeScore"]:checked')?.value;
+    const need = form.querySelector('input[name="needScore"]:checked')?.value;
+    if (!ease || !need) {
+      errorBox.innerHTML = '<div class="notice error">请先完成第 1、2 题的评分。</div>';
+      return;
+    }
+    const comment = textarea.value.trim();
+    if ([...comment].length > FEEDBACK_COMMENT_MAX) {
+      errorBox.innerHTML = `<div class="notice error">其他建议最多 ${FEEDBACK_COMMENT_MAX} 字。</div>`;
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      await api('/api/feedback', { method: 'POST', body: {
+        easeScore: Number(ease),
+        needScore: Number(need),
+        comment,
+        anonymous: dialog.querySelector('#feedback-anonymous').checked
+      } });
+      dialog.innerHTML = `
+        <h2 style="margin-top:0">提交成功</h2>
+        <p>感谢你的反馈。</p>
+        <div class="row" style="margin-top:12px;justify-content:flex-end">
+          <button type="button" class="ghost" id="feedback-done">关闭</button>
+        </div>`;
+      dialog.querySelector('#feedback-done').addEventListener('click', () => dialog.close());
+    } catch (err) {
+      errorBox.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+      submitBtn.disabled = false;
+    }
+  });
+
+  dialog.showModal();
 }
 
 // ── 登录 ────────────────────────────────────────────────────────────────
@@ -2966,6 +3059,8 @@ async function renderAdmin(message = '', isError = false) {
 
   let rules = [];
   try { ({ items: rules } = await api('/api/admin/rules')); } catch { rules = []; }
+  let feedback = [];
+  try { ({ items: feedback } = await api('/api/admin/feedback')); } catch { feedback = []; }
 
   const ruleGroups = [
     ['报名、活动与场地', /^(enrollment|activity|place)\./],
@@ -3040,6 +3135,27 @@ async function renderAdmin(message = '', isError = false) {
       <p class="tiny muted" style="margin-bottom:0">「已确认」包含已有确认和管理员手动保存，不等同于校方政策；「产品默认」为系统预设；「待确认」为尚未定稿。保存和恢复默认都会留下审计记录。</p>
     </div>` : '<div class="notice error">暂时无法读取规则，请刷新重试。</div>';
 
+  const feedbackRows = feedback.map((f) => `
+    <tr>
+      <td class="tiny">${esc(f.createdAtText ?? f.createdAt ?? '')}</td>
+      <td>${f.anonymous
+        ? '<span class="badge">匿名</span>'
+        : `<strong>${esc(f.submitter?.name ?? '—')}</strong><div class="tiny muted">${esc(f.submitter?.studentNo ?? '—')}${f.submitter?.roleText ? ` · ${esc(f.submitter.roleText)}` : ''}</div>`}</td>
+      <td>${esc(f.easeScore)} / 5</td>
+      <td>${esc(f.needScore)} / 5</td>
+      <td style="white-space:pre-wrap">${f.comment ? esc(f.comment) : '<span class="muted">—</span>'}</td>
+    </tr>`).join('');
+  const anonymousCount = feedback.filter((f) => f.anonymous).length;
+  const feedbackBlock = `
+    <h2>反馈</h2>
+    <p class="muted">共 ${feedback.length} 条反馈${feedback.length ? `（匿名 ${anonymousCount} 条）` : ''}，按提交时间倒序。匿名提交不保存提交账号，无法追溯到个人。</p>
+    <div class="card" style="overflow-x:auto">
+      ${feedback.length ? `<table>
+        <thead><tr><th>提交时间</th><th>提交账号</th><th>是否容易操作</th><th>是否满足需求</th><th>其他建议</th></tr></thead>
+        <tbody>${feedbackRows}</tbody>
+      </table>` : '<p class="tiny muted" style="margin:0">还没有收到反馈。</p>'}
+    </div>`;
+
   app.innerHTML = layout(`
     ${notice(message, isError ? 'error' : '')}
     <h1>管理台</h1>
@@ -3088,6 +3204,8 @@ async function renderAdmin(message = '', isError = false) {
 
     <h2>规则配置</h2>
     ${rulesBlock}
+
+    ${feedbackBlock}
   `, 'admin');
   bindLogout();
 

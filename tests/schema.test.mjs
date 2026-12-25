@@ -19,12 +19,12 @@ function makeActivity(db) {
 
 test('迁移可执行且版本为最新', () => {
   const db = openDb(':memory:');
-  assert.equal(db.schemaVersion(), 17);
+  assert.equal(db.schemaVersion(), 18);
   const tables = db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").map((r) => r.name);
   for (const t of ['users', 'sessions', 'rules', 'categories', 'applications', 'review_steps',
     'activities', 'publications', 'group_links', 'enrollments', 'invitations',
     'attendance_events', 'school_batches', 'participations', 'ledger', 'ledger_adjustments',
-    'messages', 'audit_log', 'request_keys', 'export_jobs', 'attachments']) {
+    'messages', 'audit_log', 'request_keys', 'export_jobs', 'attachments', 'feedback']) {
     assert.ok(tables.includes(t), `缺少表 ${t}`);
   }
   db.close();
@@ -35,7 +35,7 @@ test('迁移重复执行不报错（幂等）', () => {
   const a = openDb(file);
   a.close();
   const b = openDb(file);
-  assert.equal(b.schemaVersion(), 17);
+  assert.equal(b.schemaVersion(), 18);
   b.close();
 });
 
@@ -266,6 +266,6 @@ test('健康检查只读且返回结构版本', () => {
   const db = openDb(':memory:');
   const h = db.health();
   assert.equal(h.ok, true);
-  assert.equal(h.schemaVersion, 17);
+  assert.equal(h.schemaVersion, 18);
   db.close();
 });

@@ -305,3 +305,21 @@ button.tiny { padding: 5px 12px; font-size: 12px; }
 }
 .qr-page-box svg { width: min(320px, 78vw); height: auto; display: block; }
 .qr-stage .spread { align-items: center; }
+
+/* 反馈问卷对话框（右上角「反馈」入口弹出；与 teacher-picker 同一套原生 dialog 风格） */
+.feedback-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+  color: var(--ink);
+  background: var(--card);
+}
+.feedback-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.feedback-q { margin-top: 14px; }
+.feedback-q .row { gap: 4px; align-items: center; }
+.feedback-q .check { margin: 0 14px 0 0; }
+.feedback-dialog .check { margin: 12px 0 0; }
+.feedback-dialog .notice { margin: 8px 0 0; }

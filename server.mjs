@@ -51,6 +51,7 @@ import {
   adminListUsers, setOfficePermission
 } from './modules/views.mjs';
 import { cancelEnrollment } from './modules/recruitment.mjs';
+import { submitFeedback, listFeedback } from './modules/feedback.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, 'public');
@@ -624,6 +625,20 @@ router.post('/api/checkin', async (ctx) => {
 router.get('/api/my/checkin', async (ctx) => {
   if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
   return { ok: true, items: myCheckinable(db, ctx.user) };
+});
+
+// ── 网页反馈问卷 ────────────────────────────────────────────────────────
+// 除管理员外所有已登录账号可提交，可多次提交；匿名提交由服务端决定是否存账号。
+router.post('/api/feedback', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  const body = await readJson(ctx.req);
+  return { ok: true, ...submitFeedback(db, ctx.user, body) };
+});
+
+// 管理台：反馈列表（仅管理员）
+router.get('/api/admin/feedback', async (ctx) => {
+  if (!ctx.user) throw new AppError('UNAUTHENTICATED', '请先登录', 401);
+  return { ok: true, ...listFeedback(db, ctx.user) };
 });
 
 // ── 规则配置 ────────────────────────────────────────────────────────────
